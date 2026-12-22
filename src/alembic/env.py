@@ -28,21 +28,56 @@ def _split_statements(sql: str):
     while i < len(sql):
         c = sql[i]
         if in_dollar:
-            buf.append(c)
-            if c == '$' and tag and sql[i - len(tag):i] == tag and sql[i:i + 1] == '$':
+            if sql.startswith(tag, i):
+                buf.append(tag)
+                i += len(tag)
                 in_dollar = False
                 tag = ''
+                continue
+            buf.append(c)
             i += 1
+            continue
+        if c == '-' and sql.startswith('--', i):
+            j = sql.find('\n', i)
+            if j == -1:
+                buf.append(sql[i:])
+                i = len(sql)
+            else:
+                buf.append(sql[i:j + 1])
+                i = j + 1
+            continue
+        if c == '/' and sql.startswith('/*', i):
+            j = sql.find('*/', i + 2)
+            if j == -1:
+                buf.append(sql[i:])
+                i = len(sql)
+            else:
+                buf.append(sql[i:j + 2])
+                i = j + 2
+            continue
+        if c in ("'", '"'):
+            quote = c
+            j = i + 1
+            while j < len(sql):
+                if sql[j] == quote:
+                    if j + 1 < len(sql) and sql[j + 1] == quote:
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            buf.append(sql[i:j])
+            i = j
             continue
         if c == '$':
             j = i + 1
-            while j < len(sql) and sql[j].isalnum():
+            while j < len(sql) and (sql[j].isalnum() or sql[j] == '_'):
                 j += 1
-            tag = sql[i + 1:j]
-            if tag:
+            if j < len(sql) and sql[j] == '$':
+                tag = sql[i:j + 1]
                 in_dollar = True
-                buf.append(sql[i:j])
-                i = j
+                buf.append(tag)
+                i = j + 1
                 continue
             buf.append(c)
         elif c == ';':

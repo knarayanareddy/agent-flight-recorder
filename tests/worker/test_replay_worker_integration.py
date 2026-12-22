@@ -52,21 +52,56 @@ def _split_statements(sql: str):
     while i < len(sql):
         c = sql[i]
         if in_dollar:
-            buf.append(c)
-            if c == '$' and tag and sql[i - len(tag):i] == tag and sql[i:i + 1] == '$':
+            if sql.startswith(tag, i):
+                buf.append(tag)
+                i += len(tag)
                 in_dollar = False
                 tag = ''
+                continue
+            buf.append(c)
             i += 1
+            continue
+        if c == '-' and sql.startswith('--', i):
+            j = sql.find('\n', i)
+            if j == -1:
+                buf.append(sql[i:])
+                i = len(sql)
+            else:
+                buf.append(sql[i:j + 1])
+                i = j + 1
+            continue
+        if c == '/' and sql.startswith('/*', i):
+            j = sql.find('*/', i + 2)
+            if j == -1:
+                buf.append(sql[i:])
+                i = len(sql)
+            else:
+                buf.append(sql[i:j + 2])
+                i = j + 2
+            continue
+        if c in ("'", '"'):
+            quote = c
+            j = i + 1
+            while j < len(sql):
+                if sql[j] == quote:
+                    if j + 1 < len(sql) and sql[j + 1] == quote:
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            buf.append(sql[i:j])
+            i = j
             continue
         if c == '$':
             j = i + 1
-            while j < len(sql) and sql[j].isalnum():
+            while j < len(sql) and (sql[j].isalnum() or sql[j] == '_'):
                 j += 1
-            tag = sql[i + 1:j]
-            if tag:
+            if j < len(sql) and sql[j] == '$':
+                tag = sql[i:j + 1]
                 in_dollar = True
-                buf.append(sql[i:j])
-                i = j
+                buf.append(tag)
+                i = j + 1
                 continue
             buf.append(c)
         elif c == ';':
@@ -157,8 +192,8 @@ async def _insert_artifact(
     await conn.execute(
         """INSERT INTO core.artifacts
            (id, project_id, sha256, byte_size, media_type, classification, state, storage_key)
-           VALUES ($1,$2,$3,$4,'application/json','synthetic','ready',$5,$6)""",
-        artifact_id, project_id, sha, len(data), str(artifact_id), str(artifact_id),
+           VALUES ($1,$2,$3,$4,'application/json','synthetic','ready',$5)""",
+        artifact_id, project_id, sha, len(data), str(artifact_id),
     )
 
 
@@ -185,8 +220,8 @@ async def _insert_queued_replay_stack(
     await conn.execute(
         """INSERT INTO afr.cases
            (id, project_id, run_id, version, run_revision, manifest_sha256, definition)
-           VALUES ($1,$2,$3,1,1,'deadbeef',$4::jsonb)""",
-        case_id, project_id, run_id, json.dumps(definition),
+           VALUES ($1,$2,$3,1,1,$4,$5::jsonb)""",
+        case_id, project_id, run_id, '0' * 64, json.dumps(definition),
     )
     await conn.execute(
         """INSERT INTO core.jobs
@@ -199,6 +234,14 @@ async def _insert_queued_replay_stack(
            (id, project_id, case_id, job_id, mode, result)
            VALUES ($1,$2,$3,$4,'recorded',NULL)""",
         replay_id, project_id, case_id, job_id,
+    )
+    await conn.execute(
+        """INSERT INTO core.outbox (project_id, kind, body)
+           VALUES ($1,'afr.replay.requested',$2::jsonb)""",
+        project_id, json.dumps({
+            'job_id': str(job_id), 'replay_id': str(replay_id),
+            'case_id': str(case_id), 'mode': 'recorded',
+        }),
     )
     return run_id, case_id, replay_id, job_id
 
@@ -280,12 +323,13 @@ async def test_worker_fenced_completion_rejects_stale_fence(pg, session):
     assert row['result_id'] == replay_id
 
     replay = await pg.fetchrow(
-        "SELECT result, state FROM afr.replays WHERE id = $1", replay_id
+        "SELECT result FROM afr.replays WHERE id = $1", replay_id
     )
     assert replay is not None
     assert replay['result'] is not None
-    assert replay['result']['state'] == 'pass'
-    assert replay['result']['network_calls'] == 0
+    result = json.loads(replay['result'])
+    assert result['state'] == 'pass'
+    assert result['network_calls'] == 0
 
     # Re-processing with the SAME claimed fence must be rejected (job already terminal).
     again = await worker.process_job(str(project_id), claimed)
@@ -378,7 +422,7 @@ async def test_worker_end_to_end_replay_with_artifact(pg, session):
 
     replay = await pg.fetchrow("SELECT result FROM afr.replays WHERE id = $1", replay_id)
     assert replay is not None
-    result = replay['result']
+    result = json.loads(replay['result'])
     assert result['state'] == 'pass'
     assert result['network_calls'] == 0
     assert len(result['checks']) == 1

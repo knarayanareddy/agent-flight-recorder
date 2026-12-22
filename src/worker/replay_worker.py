@@ -94,7 +94,11 @@ class ReplayWorker:
         )
         row = result.mappings().first()
         await db.commit()  # lease claim is its own short transaction
-        return dict(row) if row else None
+        if not row:
+            return None
+        claimed = dict(row)
+        claimed['id'] = str(claimed['id'])
+        return claimed
 
     async def _complete(
         self, db: AsyncSession, project_id: str, job_id: uuid.UUID, fence: int,
@@ -154,8 +158,9 @@ class ReplayWorker:
                 await db.rollback()
                 return 'gone'
             if job.state not in {'queued', 'leased'} or job.fence != fence:
+                state = job.state
                 await db.rollback()
-                return 'gone' if job.state == 'cancelled' else 'stale'
+                return 'gone' if state == 'cancelled' else 'stale'
 
             await self._record_attempt(db, project_id, job_id, attempt, fence, 'running')
 

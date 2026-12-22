@@ -29,21 +29,56 @@ def _split_statements(sql: str):
     while i < len(sql):
         c = sql[i]
         if in_dollar:
-            buf.append(c)
-            if c == '$' and tag and sql[i - len(tag):i] == tag and sql[i:i + 1] == '$':
+            if sql.startswith(tag, i):
+                buf.append(tag)
+                i += len(tag)
                 in_dollar = False
                 tag = ''
+                continue
+            buf.append(c)
             i += 1
+            continue
+        if c == '-' and sql.startswith('--', i):
+            j = sql.find('\n', i)
+            if j == -1:
+                buf.append(sql[i:])
+                i = len(sql)
+            else:
+                buf.append(sql[i:j + 1])
+                i = j + 1
+            continue
+        if c == '/' and sql.startswith('/*', i):
+            j = sql.find('*/', i + 2)
+            if j == -1:
+                buf.append(sql[i:])
+                i = len(sql)
+            else:
+                buf.append(sql[i:j + 2])
+                i = j + 2
+            continue
+        if c in ("'", '"'):
+            quote = c
+            j = i + 1
+            while j < len(sql):
+                if sql[j] == quote:
+                    if j + 1 < len(sql) and sql[j + 1] == quote:
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            buf.append(sql[i:j])
+            i = j
             continue
         if c == '$':
             j = i + 1
-            while j < len(sql) and sql[j].isalnum():
+            while j < len(sql) and (sql[j].isalnum() or sql[j] == '_'):
                 j += 1
-            tag = sql[i + 1:j]
-            if tag:
+            if j < len(sql) and sql[j] == '$':
+                tag = sql[i:j + 1]
                 in_dollar = True
-                buf.append(sql[i:j])
-                i = j
+                buf.append(tag)
+                i = j + 1
                 continue
             buf.append(c)
         elif c == ';':
@@ -124,9 +159,11 @@ async def test_cross_project_composite_fk_rejected(db):
     # An event for a run in p-a tagged with project p-b must be rejected by the FK.
     with pytest.raises(asyncpg.ForeignKeyViolationError):
         await db.execute(
-            "INSERT INTO afr.events VALUES "
+            "INSERT INTO afr.events "
+            "(id, project_id, run_id, producer_id, producer_seq, event_type, "
+            "observed_at, received_at, payload_sha256, envelope) VALUES "
             "('00000000-0000-4000-8000-000000000400','00000000-0000-4000-8000-000000000200',"
-            "$1,'prod',0,'model.requested',now(),'sha','{}')",
+            "$1,'prod',0,'model.requested',now(),now(),'sha','{}')",
             run_a_id,
         )
 
@@ -155,8 +192,11 @@ async def test_append_only_triggers_deny_update(db):
     )
     event_id = '00000000-0000-4000-8000-000000000400'
     await db.execute(
-        "INSERT INTO afr.events VALUES "
-        "($1,'00000000-0000-4000-8000-000000000100',$2,'prod',0,'model.requested',now(),'sha','{}')",
+        "INSERT INTO afr.events "
+        "(id, project_id, run_id, producer_id, producer_seq, event_type, "
+        "observed_at, received_at, payload_sha256, envelope) VALUES "
+        "($1,'00000000-0000-4000-8000-000000000100',$2,'prod',0,'model.requested',"
+        "now(),now(),'sha','{}')",
         event_id, run_id,
     )
     # Any UPDATE on afr.events is denied by the append-only immutability trigger.
@@ -169,29 +209,71 @@ async def test_append_only_triggers_deny_update(db):
 @pytest.mark.asyncio
 async def test_rls_project_scope_filters_rows(db):
     await _apply(db, '001_baseline.sql')
-    await db.execute(
-        "INSERT INTO core.organizations VALUES "
-        "('00000000-0000-4000-8000-000000000001','org-a')"
-    )
-    await db.execute(
-        "INSERT INTO core.users VALUES "
-        "('00000000-0000-4000-8000-000000000002','issuer','sub')"
-    )
-    await db.execute(
-        "INSERT INTO core.projects VALUES "
-        "('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000001',"
-        "'p-a','metadata_only',false,1,now())"
-    )
-    await db.execute(
-        "INSERT INTO core.projects VALUES "
-        "('00000000-0000-4000-8000-000000000200','00000000-0000-4000-8000-000000000001',"
-        "'p-b','metadata_only',false,1,now())"
-    )
-    await db.execute("SELECT set_config('baseline.project_id','00000000-0000-4000-8000-000000000100',true)")
-    rows = await db.fetch('SELECT id FROM core.projects')
-    assert {r['id'] for r in rows} == {
-        '00000000-0000-4000-8000-000000000100'
+    await _apply(db, '002_roles.sql')
+    org_id = '00000000-0000-4000-8000-000000000001'
+    project_a = '00000000-0000-4000-8000-000000000100'
+    project_b = '00000000-0000-4000-8000-000000000200'
+    run_a = '00000000-0000-4000-8000-000000000300'
+    run_b = '00000000-0000-4000-8000-000000000301'
+    async with db.transaction():
+        await db.execute(
+            "SELECT set_config('baseline.organization_id', $1, true)", org_id,
+        )
+        await db.execute(
+            "INSERT INTO core.organizations VALUES "
+            "('00000000-0000-4000-8000-000000000001','org-a')"
+        )
+        await db.execute(
+            "INSERT INTO core.users VALUES "
+            "('00000000-0000-4000-8000-000000000002','issuer','sub')"
+        )
+        await db.execute(
+            "INSERT INTO core.projects VALUES "
+            "('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000001',"
+            "'p-a','metadata_only',false,1,now())"
+        )
+        await db.execute(
+            "INSERT INTO core.projects VALUES "
+            "('00000000-0000-4000-8000-000000000200','00000000-0000-4000-8000-000000000001',"
+            "'p-b','metadata_only',false,1,now())"
+        )
+        await db.execute(
+            "SELECT set_config('baseline.project_id', $1, true)", project_a,
+        )
+        await db.execute(
+            "INSERT INTO afr.runs VALUES "
+            "($1,'00000000-0000-4000-8000-000000000100','recording',1,0,'{}','unscored',now())",
+            run_a,
+        )
+        await db.execute(
+            "SELECT set_config('baseline.project_id', $1, true)", project_b,
+        )
+        await db.execute(
+            "INSERT INTO afr.runs VALUES "
+            "($1,'00000000-0000-4000-8000-000000000200','recording',1,0,'{}','unscored',now())",
+            run_b,
+        )
+    # Run reads as the runtime role so RLS applies even on a superuser DSN.
+    await db.execute('SET ROLE baseline_app')
+    async with db.transaction():
+        await db.execute(
+            "SELECT set_config('baseline.project_id', $1, true)", project_a,
+        )
+        rows = await db.fetch('SELECT id FROM afr.runs')
+    assert {str(r['id']) for r in rows} == {
+        run_a
     }, 'RLS must hide rows from other projects'
+    async with db.transaction():
+        await db.execute(
+            "SELECT set_config('baseline.project_id', $1, true)",
+            '00000000-0000-4000-8000-000000000999',
+        )
+        assert await db.fetch('SELECT id FROM afr.runs') == [], (
+            'RLS must hide rows for a wrong project context'
+        )
+    assert await db.fetch('SELECT id FROM afr.runs') == [], (
+        'RLS must hide rows when no project context is set'
+    )
 
 
 @pytest.mark.asyncio
@@ -201,7 +283,8 @@ async def test_pooled_project_context_resets_after_transaction(db):
         await db.execute("SELECT set_config('baseline.project_id','00000000-0000-4000-8000-000000000100',true)")
         assert await db.fetchval("SELECT current_setting('baseline.project_id', true)")
     # session-local config must not leak past transaction end (pooled connection reuse safety)
-    assert await db.fetchval("SELECT current_setting('baseline.project_id', true)") is None
+    remaining = await db.fetchval("SELECT current_setting('baseline.project_id', true)")
+    assert remaining in (None, ''), f'context leaked after transaction: {remaining!r}'
 
 
 @pytest.mark.asyncio
