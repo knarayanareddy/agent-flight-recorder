@@ -156,6 +156,9 @@ async def _setup_project(conn) -> uuid.UUID:
     user_id = uuid.UUID('00000000-0000-4000-8000-000000000001')
     project_id = uuid.UUID('00000000-0000-4000-8000-000000000100')
     await conn.execute(
+        "SELECT set_config('baseline.organization_id', $1, false)", str(org_id)
+    )
+    await conn.execute(
         "INSERT INTO core.organizations VALUES ($1,'org-a')", org_id
     )
     await conn.execute(
@@ -167,6 +170,9 @@ async def _setup_project(conn) -> uuid.UUID:
     await conn.execute(
         "INSERT INTO core.projects VALUES ($1,$2,'p-a','metadata_only',false,1,now())",
         project_id, org_id,
+    )
+    await conn.execute(
+        "SELECT set_config('baseline.project_id', $1, false)", str(project_id)
     )
     await conn.execute(
         "INSERT INTO core.project_roles VALUES ($1,$2,'maintainer')",

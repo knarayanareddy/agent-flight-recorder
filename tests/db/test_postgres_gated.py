@@ -111,6 +111,19 @@ async def _apply(conn, filename):
         await conn.execute(stmt)
 
 
+async def _set_session_context(conn, *, organization_id=None, project_id=None):
+    if organization_id is not None:
+        await conn.execute(
+            "SELECT set_config('baseline.organization_id', $1, false)",
+            organization_id,
+        )
+    if project_id is not None:
+        await conn.execute(
+            "SELECT set_config('baseline.project_id', $1, false)",
+            project_id,
+        )
+
+
 @pytest.mark.asyncio
 async def test_migrations_apply_on_real_postgres(db):
     await _apply(db, '001_baseline.sql')
@@ -132,6 +145,9 @@ async def test_migrations_apply_on_real_postgres(db):
 async def test_cross_project_composite_fk_rejected(db):
     await _apply(db, '001_baseline.sql')
     await _apply(db, '002_roles.sql')
+    await _set_session_context(
+        db, organization_id='00000000-0000-4000-8000-000000000001',
+    )
     await db.execute(
         "INSERT INTO core.organizations VALUES "
         "('00000000-0000-4000-8000-000000000001','org-a')"
@@ -151,12 +167,18 @@ async def test_cross_project_composite_fk_rejected(db):
         "'p-b','metadata_only',false,1,now())"
     )
     run_a_id = '00000000-0000-4000-8000-000000000300'
+    await _set_session_context(
+        db, project_id='00000000-0000-4000-8000-000000000100',
+    )
     await db.execute(
         "INSERT INTO afr.runs VALUES "
         "($1,'00000000-0000-4000-8000-000000000100','recording',1,0,'{}','unscored',now())",
         run_a_id,
     )
     # An event for a run in p-a tagged with project p-b must be rejected by the FK.
+    await _set_session_context(
+        db, project_id='00000000-0000-4000-8000-000000000200',
+    )
     with pytest.raises(asyncpg.ForeignKeyViolationError):
         await db.execute(
             "INSERT INTO afr.events "
@@ -253,8 +275,13 @@ async def test_rls_project_scope_filters_rows(db):
             "($1,'00000000-0000-4000-8000-000000000200','recording',1,0,'{}','unscored',now())",
             run_b,
         )
-    # Run reads as the runtime role so RLS applies even on a superuser DSN.
-    await db.execute('SET ROLE baseline_app')
+    # On a superuser DSN, switch to the runtime role so RLS applies; table owners
+    # are already subject to FORCE RLS. Runtime app roles must never bypass RLS.
+    bypasses_rls = await db.fetchval(
+        "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
+    )
+    if bypasses_rls:
+        await db.execute('SET ROLE baseline_app')
     async with db.transaction():
         await db.execute(
             "SELECT set_config('baseline.project_id', $1, true)", project_a,
