@@ -17,10 +17,16 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.paging import (
+    build_next_cursor,
+    decode_cursor,
+    parse_cursor_datetime,
+    parse_cursor_uuid,
+)
 from src.models.afr import Case, Event, Replay, Run
 from src.models.foundation import (
     Artifact,
@@ -86,8 +92,127 @@ def normalize_event_envelope(event: dict) -> dict:
         'event_type': event.get('event_type'),
         'observed_at': event.get('observed_at'),
         'capture_policy_id': event.get('capture_policy_id'),
+        'parent_event_id': event.get('parent_event_id'),
         'payload': redact_metadata(payload),
     }
+
+
+def _parse_event_uuid(value: Any, field: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError(f'{field} must be a valid UUID') from exc
+
+
+def _parse_observed_at(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        raw = value.strip()
+        if raw.endswith(('Z', 'z')):
+            raw = raw[:-1] + '+00:00'
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except ValueError as exc:
+            raise ValueError('observed_at must be an ISO-8601 date-time') from exc
+    else:
+        raise ValueError('observed_at must be an ISO-8601 date-time')
+    if parsed.tzinfo is None:
+        raise ValueError('observed_at must include a timezone offset')
+    return parsed.astimezone(timezone.utc)
+
+
+def _validate_payload_metadata(payload: dict) -> dict:
+    redacted = redact_metadata(payload)
+    for key in ('operation_id', 'content_artifact_id'):
+        if key in redacted:
+            redacted[key] = str(_parse_event_uuid(redacted[key], f'payload.{key}'))
+    if 'name' in redacted:
+        if not isinstance(redacted['name'], str) or len(redacted['name']) > 120:
+            raise ValueError('payload.name must be a string of at most 120 characters')
+    if 'outcome' in redacted:
+        if redacted['outcome'] not in {'success', 'failure', 'unknown'}:
+            raise ValueError('payload.outcome must be success, failure or unknown')
+    for key in (
+        'input_tokens', 'output_tokens',
+        'missing_sequence_start', 'missing_sequence_end',
+    ):
+        if key in redacted:
+            value = redacted[key]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f'payload.{key} must be a non-negative integer')
+    if 'redacted' in redacted and not isinstance(redacted['redacted'], bool):
+        raise ValueError('payload.redacted must be a boolean')
+    return redacted
+
+
+def _prepare_event(event: dict, project_id: str) -> dict:
+    if not isinstance(event, dict):
+        raise ValueError('event must be an object')
+    if event.get('schema_version') != 'afr-event/1':
+        raise ValueError('schema_version must be afr-event/1')
+    eid = _parse_event_uuid(event.get('event_id'), 'event_id')
+    run_id = _parse_event_uuid(event.get('run_id'), 'run_id')
+    producer_id = event.get('producer_id')
+    if not isinstance(producer_id, str) or not 1 <= len(producer_id) <= 100:
+        raise ValueError('producer_id must be a string of 1-100 characters')
+    producer_seq = event.get('producer_seq')
+    if isinstance(producer_seq, bool) or not isinstance(producer_seq, int) or producer_seq < 0:
+        raise ValueError('producer_seq must be a non-negative integer')
+    event_type = event.get('event_type')
+    if event_type not in ALLOWED_EVENT_TYPES:
+        raise ValueError(f'unsupported event_type {event_type}')
+    observed_at = _parse_observed_at(event.get('observed_at'))
+    capture_policy_id = _parse_event_uuid(event.get('capture_policy_id'), 'capture_policy_id')
+    if str(capture_policy_id) != deterministic_capture_policy_id(project_id):
+        raise ValueError('capture_policy_id does not match the project capture policy')
+    parent_raw = event.get('parent_event_id')
+    parent_event_id = (
+        str(_parse_event_uuid(parent_raw, 'parent_event_id'))
+        if parent_raw is not None else None
+    )
+    payload = event.get('payload')
+    if not isinstance(payload, dict):
+        raise ValueError('payload must be an object')
+    redacted_payload = _validate_payload_metadata(payload)
+    observed_text = observed_at.isoformat().replace('+00:00', 'Z')
+    envelope = {
+        'schema_version': 'afr-event/1',
+        'event_id': str(eid),
+        'run_id': str(run_id),
+        'producer_id': producer_id,
+        'producer_seq': producer_seq,
+        'event_type': event_type,
+        'observed_at': observed_text,
+        'capture_policy_id': str(capture_policy_id),
+        'parent_event_id': parent_event_id,
+        'payload': redacted_payload,
+    }
+    return {
+        'event_id': str(eid),
+        'run_id': str(run_id),
+        'producer_id': producer_id,
+        'producer_seq': producer_seq,
+        'event_type': event_type,
+        'observed_at': observed_at,
+        'payload_sha256': digest_of(envelope),
+        'content_sha256': sha256_hex(envelope),
+        'envelope': envelope,
+    }
+
+
+def _same_stored_event(existing: Event, prepared: dict) -> bool:
+    envelope = existing.envelope or {}
+    return (
+        existing.payload_sha256 == prepared['payload_sha256']
+        and str(existing.run_id) == prepared['run_id']
+        and existing.producer_id == prepared['producer_id']
+        and int(existing.producer_seq) == prepared['producer_seq']
+        and existing.event_type == prepared['event_type']
+        and existing.observed_at == prepared['observed_at']
+        and envelope.get('parent_event_id') == prepared['envelope'].get('parent_event_id')
+        and envelope.get('payload') == prepared['envelope'].get('payload')
+    )
 
 
 class FlightRecorderService:
@@ -179,12 +304,21 @@ class FlightRecorderService:
             'created_at': datetime.now(timezone.utc).isoformat(),
         }
 
-    async def _fetch_idempotency(self, route, scope_id: uuid.UUID, actor_id: uuid.UUID, key: uuid.UUID, project_scoped: bool = True):
+    async def _reset_project_context(self, project_id: uuid.UUID) -> None:
+        await self.db.execute(
+            text("SELECT set_config('baseline.project_id', :pid, true)"),
+            {'pid': str(project_id)},
+        )
+
+    async def _fetch_idempotency(
+        self, route, scope_id: uuid.UUID, actor_id: uuid.UUID, key: uuid.UUID,
+        project_scoped: bool = True,
+    ):
         if project_scoped:
-            from src.models.foundation import Idempotency as I
-            return await self.db.scalar(select(I).where(
-                I.project_id == scope_id, I.actor_id == actor_id,
-                I.route == route, I.key == key,
+            from src.models.foundation import Idempotency as IdempotencyRow
+            return await self.db.scalar(select(IdempotencyRow).where(
+                IdempotencyRow.project_id == scope_id, IdempotencyRow.actor_id == actor_id,
+                IdempotencyRow.route == route, IdempotencyRow.key == key,
             ))
         from src.models.foundation import ProjectCreationIdempotency as PCI
         return await self.db.scalar(select(PCI).where(
@@ -211,15 +345,27 @@ class FlightRecorderService:
         aid = uuid.UUID(actor_id)
         key = uuid.UUID(idempotency_key)
         route = 'afr_ingest_events'
+
+        events_in = body.get('events') or []
+        if not 1 <= len(events_in) <= 500:
+            raise HTTPException(
+                status_code=422,
+                detail={'code': 'invalid', 'message': 'batch must contain 1-500 events'},
+            )
+
+        prepared = []
+        for event in events_in:
+            try:
+                prepared.append(_prepare_event(event, project_id))
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail={'code': 'invalid', 'message': f'invalid event: {exc}'},
+                )
+
         request_sha = sha256_hex({
             'route': route, 'project_id': project_id, 'actor_id': actor_id,
-            'events': [
-                {
-                    'event_id': e.get('event_id'), 'run_id': e.get('run_id'),
-                    'producer_id': e.get('producer_id'),
-                    'producer_seq': e.get('producer_seq'),
-                } for e in (body.get('events') or [])
-            ],
+            'events': [item['envelope'] for item in prepared],
         })
 
         existing = await self._fetch_idempotency(route, pid, aid, key)
@@ -236,23 +382,6 @@ class FlightRecorderService:
                 'request_id': str(body_resp.get('request_id', key)),
             }
 
-        events_in = body.get('events') or []
-        if not 1 <= len(events_in) <= 500:
-            raise HTTPException(
-                status_code=422,
-                detail={'code': 'invalid', 'message': 'batch must contain 1-500 events'},
-            )
-
-        normalized = []
-        for event in events_in:
-            try:
-                normalized.append(normalize_event_envelope(event))
-            except ValueError as exc:
-                raise HTTPException(
-                    status_code=422,
-                    detail={'code': 'invalid', 'message': f'invalid event: {exc}'},
-                )
-
         seen_ids: dict[str, str] = {}
         seen_seqs: dict[tuple, str] = {}
         accepted: list[str] = []
@@ -260,9 +389,9 @@ class FlightRecorderService:
         accepted_set: set[str] = set()
         run_ids: list[str] = []
 
-        for event in normalized:
-            eid = str(event['event_id'])
-            digest = sha256_hex(event['payload'])
+        for item in prepared:
+            eid = item['event_id']
+            digest = item['content_sha256']
             if eid in seen_ids:
                 if seen_ids[eid] != digest:
                     raise HTTPException(
@@ -271,17 +400,20 @@ class FlightRecorderService:
                     )
                 duplicates.append(eid)
                 continue
-            seq_key = (str(event['run_id']), str(event['producer_id']), int(event['producer_seq']))
+            seq_key = (item['run_id'], item['producer_id'], item['producer_seq'])
             if seq_key in seen_seqs:
                 raise HTTPException(
                     status_code=409,
-                    detail={'code': 'conflict', 'message': f'producer sequence {seq_key} occupied by {seen_seqs[seq_key]}'},
+                    detail={
+                        'code': 'conflict',
+                        'message': f'producer sequence {seq_key} occupied by {seen_seqs[seq_key]}',
+                    },
                 )
             existing_event = await self.db.scalar(select(Event).where(
                 Event.project_id == pid, Event.id == uuid.UUID(eid),
             ))
             if existing_event is not None:
-                if existing_event.payload_sha256 != digest:
+                if not _same_stored_event(existing_event, item):
                     raise HTTPException(
                         status_code=409,
                         detail={'code': 'conflict', 'message': f'event {eid} exists with different content'},
@@ -290,9 +422,9 @@ class FlightRecorderService:
                 seen_ids[eid] = digest
                 continue
             existing_seq = await self.db.scalar(select(Event.id).where(
-                Event.project_id == pid, Event.run_id == uuid.UUID(str(event['run_id'])),
-                Event.producer_id == str(event['producer_id']),
-                Event.producer_seq == int(event['producer_seq']),
+                Event.project_id == pid, Event.run_id == uuid.UUID(item['run_id']),
+                Event.producer_id == item['producer_id'],
+                Event.producer_seq == item['producer_seq'],
             ))
             if existing_seq is not None:
                 raise HTTPException(
@@ -303,53 +435,77 @@ class FlightRecorderService:
             seen_seqs[seq_key] = eid
             accepted.append(eid)
             accepted_set.add(eid)
-            run_ids.append(str(event['run_id']))
+            run_ids.append(item['run_id'])
 
+        receipt_request_id = uuid.uuid4()
         try:
+            run_rows: dict[str, Run] = {}
             for run_id in dict.fromkeys(run_ids):
                 existing_run = await self.db.scalar(select(Run).where(
                     Run.project_id == pid, Run.id == uuid.UUID(run_id),
                 ))
                 if existing_run is None:
-                    self.db.add(Run(
+                    run_row = Run(
                         id=uuid.UUID(run_id), project_id=pid, state='recording',
-                        revision=1, event_count=0,
-                    ))
+                        revision=1, event_count=0, completeness=[],
+                        verified_outcome='unscored',
+                    )
+                    self.db.add(run_row)
+                    run_rows[run_id] = run_row
                 else:
                     existing_run.revision = (existing_run.revision or 1) + 1
+                    run_rows[run_id] = existing_run
+            # Runs must exist before events reference their composite foreign key.
+            if run_rows:
+                await self.db.flush()
 
-            for event in normalized:
-                eid = str(event['event_id'])
+            for item in prepared:
+                eid = item['event_id']
                 if eid not in accepted_set:
                     continue  # duplicate: acknowledged, not stored again
                 self.db.add(Event(
                     id=uuid.UUID(eid), project_id=pid,
-                    run_id=uuid.UUID(str(event['run_id'])),
-                    producer_id=str(event['producer_id']),
-                    producer_seq=int(event['producer_seq']),
-                    event_type=str(event['event_type']),
-                    observed_at=event['observed_at'],
-                    payload_sha256=digest_of(event),
-                    envelope=event,
+                    run_id=uuid.UUID(item['run_id']),
+                    producer_id=item['producer_id'],
+                    producer_seq=item['producer_seq'],
+                    event_type=item['event_type'],
+                    observed_at=item['observed_at'],
+                    payload_sha256=item['payload_sha256'],
+                    envelope=item['envelope'],
                 ))
+            # Flush events so the run materialization below counts this batch.
+            await self.db.flush()
 
-            for run_id in dict.fromkeys(run_ids):
-                run = await self.db.scalar(select(Run).where(
-                    Run.project_id == pid, Run.id == uuid.UUID(run_id),
-                ))
-                run.event_count = await self.db.scalar(
-                    select(Event.id).where(
-                        Event.project_id == pid, Event.run_id == uuid.UUID(run_id),
-                    ).count()
-                )
-                if any(
-                    e['event_type'] == 'run.finished' and str(e['run_id']) == run_id
-                    and str(e['event_id']) in accepted_set
-                    for e in normalized
-                ):
+            for run_id, run in run_rows.items():
+                rows = (await self.db.scalars(select(Event).where(
+                    Event.project_id == pid, Event.run_id == uuid.UUID(run_id),
+                ))).all()
+                run.event_count = len(rows)
+                event_types = {row.event_type for row in rows}
+                flags: set[str] = set()
+                if 'run.finished' in event_types:
                     run.state = 'completed'
+                else:
+                    flags.add('missing_terminal')
+                by_producer: dict[str, list[int]] = {}
+                for row in rows:
+                    by_producer.setdefault(row.producer_id, []).append(int(row.producer_seq))
+                    if row.event_type == 'capture.dropped':
+                        payload = (row.envelope or {}).get('payload') or {}
+                        if (
+                            payload.get('missing_sequence_start') is not None
+                            or payload.get('missing_sequence_end') is not None
+                        ):
+                            flags.add('sequence_gap')
+                for sequences in by_producer.values():
+                    ordered = sorted(set(sequences))
+                    if ordered and (
+                        ordered[0] > 0
+                        or any(b - a > 1 for a, b in zip(ordered, ordered[1:]))
+                    ):
+                        flags.add('sequence_gap')
+                run.completeness = sorted(flags)
 
-            receipt_request_id = uuid.uuid4()
             self.db.add(Idempotency(
                 project_id=pid, actor_id=aid, route=route, key=key,
                 request_sha256=request_sha,
@@ -384,13 +540,30 @@ class FlightRecorderService:
 
     async def list_runs(self, project_id: str, limit: int = 50, cursor: str | None = None) -> dict:
         pid = uuid.UUID(project_id)
-        q = (select(Run).where(Run.project_id == pid)
-             .order_by(Run.created_at.desc(), Run.id.desc())
-             .limit(min(int(limit), 100)))
-        runs = (await self.db.scalars(q)).all()
+        page_limit = min(max(int(limit), 1), 100)
+        filters: dict[str, Any] = {}
+        q = select(Run).where(Run.project_id == pid)
+        if cursor:
+            sort_values = decode_cursor(
+                cursor, 'afr.runs', str(pid), filters, sort_length=2,
+            )
+            created_at = parse_cursor_datetime(sort_values[0])
+            last_id = parse_cursor_uuid(sort_values[1])
+            q = q.where(or_(
+                Run.created_at < created_at,
+                and_(Run.created_at == created_at, Run.id < last_id),
+            ))
+        q = (q.order_by(Run.created_at.desc(), Run.id.desc())
+             .limit(page_limit + 1))
+        runs = list((await self.db.scalars(q)).all())
+        page = runs[:page_limit]
         return {
-            'items': [self._run_dict(r) for r in runs],
-            'next_cursor': None,
+            'items': [self._run_dict(r) for r in page],
+            'next_cursor': build_next_cursor(
+                runs, page_limit,
+                resource='afr.runs', scope=str(pid), filters=filters,
+                sort_values=lambda r: [r.created_at.isoformat(), str(r.id)],
+            ),
         }
 
     @staticmethod
@@ -422,12 +595,30 @@ class FlightRecorderService:
         run = await self.db.scalar(select(Run).where(Run.id == rid, Run.project_id == pid))
         if run is None:
             raise HTTPException(status_code=404, detail={'code': 'not_found', 'message': 'run not found'})
-        q = (select(Event).where(Event.project_id == pid, Event.run_id == rid)
-             .order_by(Event.received_at.asc(), Event.id.asc()).limit(min(int(limit), 100)))
-        events = (await self.db.scalars(q)).all()
+        page_limit = min(max(int(limit), 1), 100)
+        filters: dict[str, Any] = {'run_id': str(rid)}
+        q = select(Event).where(Event.project_id == pid, Event.run_id == rid)
+        if cursor:
+            sort_values = decode_cursor(
+                cursor, 'afr.events', str(pid), filters, sort_length=2,
+            )
+            received_at = parse_cursor_datetime(sort_values[0])
+            last_id = parse_cursor_uuid(sort_values[1])
+            q = q.where(or_(
+                Event.received_at > received_at,
+                and_(Event.received_at == received_at, Event.id > last_id),
+            ))
+        q = (q.order_by(Event.received_at.asc(), Event.id.asc())
+             .limit(page_limit + 1))
+        events = list((await self.db.scalars(q)).all())
+        page = events[:page_limit]
         return {
-            'items': [self._event_dict(e) for e in events],
-            'next_cursor': None,
+            'items': [self._event_dict(e) for e in page],
+            'next_cursor': build_next_cursor(
+                events, page_limit,
+                resource='afr.events', scope=str(pid), filters=filters,
+                sort_values=lambda e: [e.received_at.isoformat(), str(e.id)],
+            ),
         }
 
     @staticmethod
@@ -441,6 +632,7 @@ class FlightRecorderService:
             'event_type': event.event_type,
             'observed_at': event.observed_at.isoformat(),
             'capture_policy_id': envelope.get('capture_policy_id'),
+            'parent_event_id': envelope.get('parent_event_id'),
             'payload': payload,
         }
 
@@ -518,12 +710,14 @@ class FlightRecorderService:
             'mode': body['mode'], 'checks': checks,
             'fixture_artifact_ids': [str(f) for f in fixture_ids],
         }
+        case_created_at = datetime.now(timezone.utc)
+        case_row = Case(
+            id=case_id, project_id=pid, run_id=run_id, version=1,
+            run_revision=run.revision, manifest_sha256=manifest_sha,
+            definition=definition, created_at=case_created_at,
+        )
         try:
-            self.db.add(Case(
-                id=case_id, project_id=pid, run_id=run_id, version=1,
-                run_revision=run.revision, manifest_sha256=manifest_sha,
-                definition=definition,
-            ))
+            self.db.add(case_row)
             self.db.add(Idempotency(
                 project_id=pid, actor_id=aid, route=route, key=key,
                 request_sha256=request_sha, response_status=201,
@@ -533,6 +727,7 @@ class FlightRecorderService:
             await self.db.flush()
         except IntegrityError:
             await self.db.rollback()
+            await self._reset_project_context(pid)
             existing = await self._fetch_idempotency(route, pid, aid, key)
             if existing is None:
                 raise
@@ -540,7 +735,16 @@ class FlightRecorderService:
                 raise HTTPException(status_code=409, detail={'code': 'conflict'})
             return await self.get_case(str(existing.response_body['case_id']), project_id)
         await self.db.commit()
-        return await self.get_case(str(case_id), project_id)
+        return self._case_dict(case_row)
+
+    @staticmethod
+    def _case_dict(case: Case) -> dict:
+        return {
+            'id': str(case.id), 'project_id': str(case.project_id),
+            'schema_version': 'afr-case/1', 'version': case.version,
+            'manifest_sha256': case.manifest_sha256, 'definition': case.definition,
+            'created_at': case.created_at.isoformat(),
+        }
 
     async def get_case(self, case_id: str, project_id: str | None = None) -> dict:
         cid = uuid.UUID(case_id)
@@ -550,29 +754,34 @@ class FlightRecorderService:
         case = await self.db.scalar(q)
         if case is None:
             raise HTTPException(status_code=404, detail={'code': 'not_found', 'message': 'case not found'})
-        return {
-            'id': str(case.id), 'project_id': str(case.project_id),
-            'schema_version': 'afr-case/1', 'version': case.version,
-            'manifest_sha256': case.manifest_sha256, 'definition': case.definition,
-            'created_at': case.created_at.isoformat(),
-        }
+        return self._case_dict(case)
 
     async def list_cases(self, project_id: str, limit: int = 50, cursor: str | None = None) -> dict:
         pid = uuid.UUID(project_id)
-        q = (select(Case).where(Case.project_id == pid)
-             .order_by(Case.created_at.desc(), Case.id.asc())
-             .limit(min(int(limit), 100)))
-        cases = (await self.db.scalars(q)).all()
+        page_limit = min(max(int(limit), 1), 100)
+        filters: dict[str, Any] = {}
+        q = select(Case).where(Case.project_id == pid)
+        if cursor:
+            sort_values = decode_cursor(
+                cursor, 'afr.cases', str(pid), filters, sort_length=2,
+            )
+            created_at = parse_cursor_datetime(sort_values[0])
+            last_id = parse_cursor_uuid(sort_values[1])
+            q = q.where(or_(
+                Case.created_at < created_at,
+                and_(Case.created_at == created_at, Case.id < last_id),
+            ))
+        q = (q.order_by(Case.created_at.desc(), Case.id.desc())
+             .limit(page_limit + 1))
+        cases = list((await self.db.scalars(q)).all())
+        page = cases[:page_limit]
         return {
-            'items': [
-                {
-                    'id': str(c.id), 'project_id': str(c.project_id),
-                    'schema_version': 'afr-case/1', 'version': c.version,
-                    'manifest_sha256': c.manifest_sha256, 'definition': c.definition,
-                    'created_at': c.created_at.isoformat(),
-                } for c in cases
-            ],
-            'next_cursor': None,
+            'items': [self._case_dict(c) for c in page],
+            'next_cursor': build_next_cursor(
+                cases, page_limit,
+                resource='afr.cases', scope=str(pid), filters=filters,
+                sort_values=lambda c: [c.created_at.isoformat(), str(c.id)],
+            ),
         }
 
     # ---------------------------------------------------------------- replays
@@ -594,7 +803,7 @@ class FlightRecorderService:
         if existing is not None:
             if existing.request_sha256 != request_sha:
                 raise HTTPException(status_code=409, detail={'code': 'conflict'})
-            return self._job_dict(str(existing.response_body['job_id']))
+            return await self._load_job_dict(str(existing.response_body['job_id']), pid)
 
         case_id = uuid.UUID(str(body['case_id']))
         case = await self.db.scalar(select(Case).where(Case.id == case_id, Case.project_id == pid))
@@ -609,9 +818,15 @@ class FlightRecorderService:
             raise HTTPException(status_code=422, detail={
                 'code': 'invalid', 'message': 'mode must be visual or recorded',
             })
+        case_mode = str((case.definition or {}).get('mode', 'recorded'))
+        if mode != case_mode:
+            raise HTTPException(status_code=409, detail={
+                'code': 'conflict', 'message': 'replay mode must match case mode',
+            })
 
         job_id = uuid.uuid4()
         replay_id = uuid.uuid4()
+        job_created_at = datetime.now(timezone.utc)
         try:
             self.db.add(Job(
                 id=job_id, project_id=pid, kind='afr.replay', state='queued',
@@ -621,7 +836,7 @@ class FlightRecorderService:
                     'maximum_seconds': int(body.get('maximum_seconds', 30)),
                     'replay_id': str(replay_id),
                 },
-                attempt=0, revision=1,
+                attempt=0, revision=1, created_at=job_created_at,
             ))
             self.db.add(Replay(
                 id=replay_id, project_id=pid, case_id=case_id, job_id=job_id,
@@ -643,14 +858,15 @@ class FlightRecorderService:
             await self.db.flush()
         except IntegrityError:
             await self.db.rollback()
+            await self._reset_project_context(pid)
             existing = await self._fetch_idempotency(route, pid, aid, key)
             if existing is None:
                 raise
             if existing.request_sha256 != request_sha:
                 raise HTTPException(status_code=409, detail={'code': 'conflict'})
-            return self._job_dict(str(existing.response_body['job_id']))
+            return await self._load_job_dict(str(existing.response_body['job_id']), pid)
         await self.db.commit()
-        return self._job_dict(str(job_id))
+        return self._job_dict(str(job_id), project_id, job_created_at.isoformat())
 
     async def get_replay(self, replay_id: str, project_id: str | None = None) -> dict:
         rid = uuid.UUID(replay_id)
@@ -660,10 +876,12 @@ class FlightRecorderService:
         replay = await self.db.scalar(q)
         if replay is None:
             raise HTTPException(status_code=404, detail={'code': 'not_found', 'message': 'replay not found'})
-        result = replay.result or {
-            'state': 'unscored', 'network_calls': 0,
-            'checks': [], 'manifest_sha256': '',
-        }
+        if replay.result is None:
+            raise HTTPException(
+                status_code=409,
+                detail={'code': 'conflict', 'message': 'replay is not complete'},
+            )
+        result = replay.result
         return {
             'id': str(replay.id), 'job_id': str(replay.job_id),
             'case_id': str(replay.case_id),
@@ -713,18 +931,27 @@ class FlightRecorderService:
                     for i in range(len(checks))
                 ]
             else:
-                recording_bytes = await self._load_recording(uuid.UUID(str(recordings[0])))
-                recording = _parse_recording(recording_bytes)
-                final_output = recording.get('final_output') or {}
-                final_state = recording.get('final_state') or {}
-                tool_results = recording.get('tool_results') or []
-                for index, check in enumerate(checks):
-                    outcome, reason = _evaluate_check(
-                        check, final_output, final_state, tool_results,
-                    )
-                    checks_out.append({'index': index, 'outcome': outcome, 'reason': reason})
-                    if outcome != 'pass':
-                        state = 'fail'
+                try:
+                    recording_bytes = await self._load_recording(uuid.UUID(str(recordings[0])))
+                    recording = _parse_recording(recording_bytes)
+                except ValueError as exc:
+                    state = 'error'
+                    checks_out = [
+                        {'index': i, 'outcome': 'error',
+                         'reason': f'invalid recording artifact: {exc}'[:500]}
+                        for i in range(len(checks))
+                    ]
+                else:
+                    final_output = recording.get('final_output') or {}
+                    final_state = recording.get('final_state') or {}
+                    tool_results = recording.get('tool_results') or []
+                    for index, check in enumerate(checks):
+                        outcome, reason = _evaluate_check(
+                            check, final_output, final_state, tool_results,
+                        )
+                        checks_out.append({'index': index, 'outcome': outcome, 'reason': reason})
+                        if outcome != 'pass':
+                            state = 'fail'
         else:
             checks_out = [
                 {'index': i, 'outcome': 'unscored',
@@ -742,33 +969,45 @@ class FlightRecorderService:
 
     async def finalize_replay(
         self, replay_id: uuid.UUID, result: dict, job_id: uuid.UUID, fence: int,
+        *, commit: bool = True,
     ) -> bool:
         '''Atomically publish the replay result and terminal job state.
 
         Returns False if the fence no longer matches (stale attempt: caller
         must not treat this as success).
         '''
-        from src.models.foundation import Job
-
+        terminal_state = {
+            'pass': 'succeeded', 'fail': 'failed', 'error': 'failed',
+            'unscored': 'succeeded',
+        }.get(result['state'], 'failed')
         complete = (
             update(Job)
             .where(Job.id == job_id)
             .where(Job.fence == fence)
             .where(Job.state.in_({'leased', 'running'}))
+            .where(Job.lease_until.is_not(None))
+            .where(Job.lease_until > func.now())
             .values(
-                state={'pass': 'succeeded', 'fail': 'failed', 'error': 'failed'}[result['state']],
+                state=terminal_state,
                 revision=Job.revision + 1,
                 result_id=replay_id,
+                lease_until=None,
+                updated_at=func.now(),
             )
         )
-        from sqlalchemy import func
         result_proxy = await self.db.execute(complete)
         if result_proxy.rowcount == 0:
             await self.db.rollback()
             return False
         replay = await self.db.scalar(select(Replay).where(Replay.id == replay_id))
+        if replay is None:
+            await self.db.rollback()
+            return False
         replay.result = result
-        await self.db.commit()
+        if commit:
+            await self.db.commit()
+        else:
+            await self.db.flush()
         return True
 
     async def _load_recording(self, artifact_id: uuid.UUID) -> bytes:
@@ -776,11 +1015,31 @@ class FlightRecorderService:
             raise ValueError('recording artifact store is not configured')
         return await self.artifact_store.get_bytes(artifact_id)
 
+    async def _load_job_dict(self, job_id: str, project_id: uuid.UUID) -> dict:
+        job = await self.db.scalar(select(Job).where(
+            Job.id == uuid.UUID(job_id), Job.project_id == project_id,
+        ))
+        if job is None:
+            raise HTTPException(
+                status_code=404, detail={'code': 'not_found', 'message': 'job not found'},
+            )
+        return self._job_dict(
+            str(job.id), str(job.project_id), job.created_at.isoformat(),
+            job.state, job.attempt, job.revision,
+            str(job.result_id) if job.result_id else None, job.error_code,
+        )
+
     @staticmethod
-    def _job_dict(job_id: str) -> dict:
+    def _job_dict(
+        job_id: str, project_id: str, created_at: str, state: str = 'queued',
+        attempt: int = 0, revision: int = 1,
+        result_id: str | None = None, error_code: str | None = None,
+    ) -> dict:
         return {
-            'id': job_id, 'kind': 'afr.replay', 'state': 'queued',
-            'attempt': 0, 'revision': 1, 'result_id': None, 'error_code': None,
+            'id': job_id, 'project_id': project_id, 'kind': 'afr.replay',
+            'state': state, 'attempt': attempt, 'revision': revision,
+            'created_at': created_at, 'result_id': result_id,
+            'error_code': error_code,
         }
 
 

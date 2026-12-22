@@ -2,12 +2,14 @@
 from typing import Optional, Callable
 import uuid
 from fastapi import Header, HTTPException, status, Depends, Path, Request
-from src.core.security import verify_token, UserContext
+from src.core.security import verify_token_async, UserContext
 
 
 async def get_current_user(authorization: Optional[str] = Header(None)) -> UserContext:
-    """Authenticate caller via Bearer token.
-    Fail-closed: Rejects unauthenticated requests with 401. Never returns mock users.
+    """Authenticate caller via a Bearer token.
+
+    Fail-closed: rejects missing credentials, non-Bearer schemes, invalid
+    tokens and unconfigured verification with 401. Never returns mock users.
     """
     if not authorization:
         raise HTTPException(
@@ -15,7 +17,20 @@ async def get_current_user(authorization: Optional[str] = Header(None)) -> UserC
             detail="Authentication credentials required",
             headers={"WWW-Authenticate": "Bearer"}
         )
-    ctx = verify_token(authorization)
+    scheme, separator, token = authorization.partition(' ')
+    token = token.strip()
+    if (
+        not separator
+        or scheme.lower() != 'bearer'
+        or not token
+        or ' ' in token
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication token",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+    ctx = await verify_token_async(token)
     if not ctx:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

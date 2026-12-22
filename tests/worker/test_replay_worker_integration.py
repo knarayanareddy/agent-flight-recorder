@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import os
 import uuid
-import asyncio
 import json
 from pathlib import Path
 
@@ -94,6 +93,7 @@ async def _apply(conn, filename: str) -> None:
 async def pg():
     conn = await asyncpg.connect(DSN)
     try:
+        await conn.execute('DROP SCHEMA IF EXISTS core, afr, skb, evf CASCADE')
         yield conn
     finally:
         await conn.close()
@@ -103,11 +103,14 @@ async def pg():
 async def session(pg):
     '''SQLAlchemy session bound to the disposable test database.'''
     _cfg.settings.DATABASE_URL = ASYNC_DSN
+    _cfg.settings.ARTIFACT_STORAGE_PATH = str(ARTIFACT_ROOT)
     _db.engine = create_async_engine(ASYNC_DSN, echo=False, future=True)
     _db.AsyncSessionLocal = async_sessionmaker(
         bind=_db.engine, class_=_db.AsyncSessionLocal.class_,
         expire_on_commit=False, autocommit=False, autoflush=False,
     )
+    from src.worker import replay_worker as worker_module
+    worker_module.AsyncSessionLocal = _db.AsyncSessionLocal
     async with _db.AsyncSessionLocal() as s:
         yield s
     await _db.engine.dispose()
@@ -186,16 +189,16 @@ async def _insert_queued_replay_stack(
         case_id, project_id, run_id, json.dumps(definition),
     )
     await conn.execute(
-        """INSERT INTO afr.replays
-           (id, project_id, case_id, job_id, mode, result)
-           VALUES ($1,$2,$3,$4,'recorded',NULL)""",
-        replay_id, project_id, case_id, job_id,
-    )
-    await conn.execute(
         """INSERT INTO core.jobs
            (id, project_id, kind, state, payload, attempt, fence, revision)
            VALUES ($1,$2,'afr.replay','queued',$3::jsonb,0,0,1)""",
         job_id, project_id, json.dumps({'replay_id': str(replay_id)}),
+    )
+    await conn.execute(
+        """INSERT INTO afr.replays
+           (id, project_id, case_id, job_id, mode, result)
+           VALUES ($1,$2,$3,$4,'recorded',NULL)""",
+        replay_id, project_id, case_id, job_id,
     )
     return run_id, case_id, replay_id, job_id
 
@@ -241,8 +244,18 @@ async def test_worker_fenced_completion_rejects_stale_fence(pg, session):
     await _apply(pg, '001_baseline.sql')
     await _apply(pg, '002_roles.sql')
     project_id = await _setup_project(pg)
+    artifact_id = uuid.uuid4()
+    await _insert_artifact(
+        pg, project_id, artifact_id,
+        {
+            'schema_version': 'afr-recording/1',
+            'final_output': {'status': 'passed'},
+            'final_state': {},
+            'tool_results': [],
+        },
+    )
     _run_id, _case_id, replay_id, job_id = await _insert_queued_replay_stack(
-        pg, project_id, uuid.uuid4()
+        pg, project_id, artifact_id
     )
 
     from src.worker.replay_worker import ReplayWorker
@@ -271,7 +284,7 @@ async def test_worker_fenced_completion_rejects_stale_fence(pg, session):
     )
     assert replay is not None
     assert replay['result'] is not None
-    assert replay['result']['state'] == 'succeeded'
+    assert replay['result']['state'] == 'pass'
     assert replay['result']['network_calls'] == 0
 
     # Re-processing with the SAME claimed fence must be rejected (job already terminal).
@@ -361,7 +374,7 @@ async def test_worker_end_to_end_replay_with_artifact(pg, session):
     )
     assert row['state'] == 'succeeded'
     assert row['result_id'] == replay_id
-    assert row['fence'] == 2  # claim incremented, then finalize uses same fence
+    assert row['fence'] == 1  # claim increments fence once; finalize keeps it
 
     replay = await pg.fetchrow("SELECT result FROM afr.replays WHERE id = $1", replay_id)
     assert replay is not None

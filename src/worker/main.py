@@ -7,7 +7,6 @@ Runs until SIGTERM; intended for container restart on failure (no daemonization)
 import asyncio
 import logging
 import os
-import sys
 import uuid
 
 from src.worker.replay_worker import ReplayWorker

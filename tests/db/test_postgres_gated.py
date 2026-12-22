@@ -8,7 +8,6 @@ available here; see evidence/tickets/B00-start.md).
 '''
 
 import os
-import re
 
 import asyncpg
 import pytest
@@ -65,6 +64,7 @@ def _split_statements(sql: str):
 async def db():
     conn = await asyncpg.connect(DSN)
     try:
+        await conn.execute('DROP SCHEMA IF EXISTS core, afr, skb, evf CASCADE')
         yield conn
     finally:
         await conn.close()
@@ -97,19 +97,36 @@ async def test_migrations_apply_on_real_postgres(db):
 async def test_cross_project_composite_fk_rejected(db):
     await _apply(db, '001_baseline.sql')
     await _apply(db, '002_roles.sql')
-    await db.execute("INSERT INTO core.organizations VALUES ('00000000-0000-4000-8000-000000000001','org-a')")
-    await db.execute("INSERT INTO core.users VALUES ('00000000-0000-4000-8000-000000000002','issuer','sub')")
-    await db.execute("INSERT INTO core.projects VALUES ('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000001','p-a','metadata_only',false,1,now())")
-    await db.execute("INSERT INTO core.projects VALUES ('00000000-0000-4000-8000-000000000200','00000000-0000-4000-8000-000000000001','p-b','metadata_only',false,1,now())")
+    await db.execute(
+        "INSERT INTO core.organizations VALUES "
+        "('00000000-0000-4000-8000-000000000001','org-a')"
+    )
+    await db.execute(
+        "INSERT INTO core.users VALUES "
+        "('00000000-0000-4000-8000-000000000002','issuer','sub')"
+    )
+    await db.execute(
+        "INSERT INTO core.projects VALUES "
+        "('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000001',"
+        "'p-a','metadata_only',false,1,now())"
+    )
+    await db.execute(
+        "INSERT INTO core.projects VALUES "
+        "('00000000-0000-4000-8000-000000000200','00000000-0000-4000-8000-000000000001',"
+        "'p-b','metadata_only',false,1,now())"
+    )
     run_a_id = '00000000-0000-4000-8000-000000000300'
     await db.execute(
-        "INSERT INTO afr.runs VALUES ($1,'00000000-0000-4000-8000-000000000100','recording',1,0,'{}','unscored',now())",
+        "INSERT INTO afr.runs VALUES "
+        "($1,'00000000-0000-4000-8000-000000000100','recording',1,0,'{}','unscored',now())",
         run_a_id,
     )
-    # Event for run in project p-a but tagged project p-b must be rejected by the composite FK.
+    # An event for a run in p-a tagged with project p-b must be rejected by the FK.
     with pytest.raises(asyncpg.ForeignKeyViolationError):
         await db.execute(
-            "INSERT INTO afr.events VALUES ('00000000-0000-4000-8000-000000000400','00000000-0000-4000-8000-000000000200',$1,'prod',0,'model.requested',now(),'sha','{}')",
+            "INSERT INTO afr.events VALUES "
+            "('00000000-0000-4000-8000-000000000400','00000000-0000-4000-8000-000000000200',"
+            "$1,'prod',0,'model.requested',now(),'sha','{}')",
             run_a_id,
         )
 
@@ -117,17 +134,29 @@ async def test_cross_project_composite_fk_rejected(db):
 @pytest.mark.asyncio
 async def test_append_only_triggers_deny_update(db):
     await _apply(db, '001_baseline.sql')
-    await db.execute("INSERT INTO core.organizations VALUES ('00000000-0000-4000-8000-000000000001','org-a')")
-    await db.execute("INSERT INTO core.users VALUES ('00000000-0000-4000-8000-000000000002','issuer','sub')")
-    await db.execute("INSERT INTO core.projects VALUES ('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000001','p-a','metadata_only',false,1,now())")
+    await db.execute(
+        "INSERT INTO core.organizations VALUES "
+        "('00000000-0000-4000-8000-000000000001','org-a')"
+    )
+    await db.execute(
+        "INSERT INTO core.users VALUES "
+        "('00000000-0000-4000-8000-000000000002','issuer','sub')"
+    )
+    await db.execute(
+        "INSERT INTO core.projects VALUES "
+        "('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000001',"
+        "'p-a','metadata_only',false,1,now())"
+    )
     run_id = '00000000-0000-4000-8000-000000000300'
     await db.execute(
-        "INSERT INTO afr.runs VALUES ($1,'00000000-0000-4000-8000-000000000100','recording',1,0,'{}','unscored',now())",
+        "INSERT INTO afr.runs VALUES "
+        "($1,'00000000-0000-4000-8000-000000000100','recording',1,0,'{}','unscored',now())",
         run_id,
     )
     event_id = '00000000-0000-4000-8000-000000000400'
     await db.execute(
-        "INSERT INTO afr.events VALUES ($1,'00000000-0000-4000-8000-000000000100',$2,'prod',0,'model.requested',now(),'sha','{}')",
+        "INSERT INTO afr.events VALUES "
+        "($1,'00000000-0000-4000-8000-000000000100',$2,'prod',0,'model.requested',now(),'sha','{}')",
         event_id, run_id,
     )
     # Any UPDATE on afr.events is denied by the append-only immutability trigger.
@@ -140,10 +169,24 @@ async def test_append_only_triggers_deny_update(db):
 @pytest.mark.asyncio
 async def test_rls_project_scope_filters_rows(db):
     await _apply(db, '001_baseline.sql')
-    await db.execute("INSERT INTO core.organizations VALUES ('00000000-0000-4000-8000-000000000001','org-a')")
-    await db.execute("INSERT INTO core.users VALUES ('00000000-0000-4000-8000-000000000002','issuer','sub')")
-    await db.execute("INSERT INTO core.projects VALUES ('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000001','p-a','metadata_only',false,1,now())")
-    await db.execute("INSERT INTO core.projects VALUES ('00000000-0000-4000-8000-000000000200','00000000-0000-4000-8000-000000000001','p-b','metadata_only',false,1,now())")
+    await db.execute(
+        "INSERT INTO core.organizations VALUES "
+        "('00000000-0000-4000-8000-000000000001','org-a')"
+    )
+    await db.execute(
+        "INSERT INTO core.users VALUES "
+        "('00000000-0000-4000-8000-000000000002','issuer','sub')"
+    )
+    await db.execute(
+        "INSERT INTO core.projects VALUES "
+        "('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000001',"
+        "'p-a','metadata_only',false,1,now())"
+    )
+    await db.execute(
+        "INSERT INTO core.projects VALUES "
+        "('00000000-0000-4000-8000-000000000200','00000000-0000-4000-8000-000000000001',"
+        "'p-b','metadata_only',false,1,now())"
+    )
     await db.execute("SELECT set_config('baseline.project_id','00000000-0000-4000-8000-000000000100',true)")
     rows = await db.fetch('SELECT id FROM core.projects')
     assert {r['id'] for r in rows} == {
@@ -164,32 +207,58 @@ async def test_pooled_project_context_resets_after_transaction(db):
 @pytest.mark.asyncio
 async def test_idempotency_scoped_uniqueness(db):
     await _apply(db, '001_baseline.sql')
-    await db.execute("INSERT INTO core.organizations VALUES ('00000000-0000-4000-8000-000000000001','org-a')")
-    await db.execute("INSERT INTO core.users VALUES ('00000000-0000-4000-8000-000000000002','issuer','sub')")
-    await db.execute("INSERT INTO core.projects VALUES ('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000001','p-a','metadata_only',false,1,now())")
+    await db.execute(
+        "INSERT INTO core.organizations VALUES "
+        "('00000000-0000-4000-8000-000000000001','org-a')"
+    )
+    await db.execute(
+        "INSERT INTO core.users VALUES "
+        "('00000000-0000-4000-8000-000000000002','issuer','sub')"
+    )
+    await db.execute(
+        "INSERT INTO core.projects VALUES "
+        "('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000001',"
+        "'p-a','metadata_only',false,1,now())"
+    )
     key = '00000000-0000-4000-8000-000000000500'
     await db.execute(
-        "INSERT INTO core.idempotency (project_id, actor_id, route, key, request_sha256, response_status, response_body, expires_at) "
-        "VALUES ('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000002','afr_ingest_events',$1,'sha',201,'{}',now() + interval '24 hours')",
+        "INSERT INTO core.idempotency "
+        "(project_id, actor_id, route, key, request_sha256, response_status, "
+        "response_body, expires_at) VALUES "
+        "('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000002',"
+        "'afr_ingest_events',$1,'sha',201,'{}',now() + interval '24 hours')",
         key,
     )
-    # Same scoped key + same key collides: unique PK on (project_id, actor_id, route, key).
+    # Same scoped key collides: unique PK on (project_id, actor_id, route, key).
     with pytest.raises(asyncpg.UniqueViolationError):
         await db.execute(
-            "INSERT INTO core.idempotency (project_id, actor_id, route, key, request_sha256, response_status, response_body, expires_at) "
-            "VALUES ('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000002','afr_ingest_events',$1,'sha',200,'{}',now() + interval '24 hours')",
+            "INSERT INTO core.idempotency "
+            "(project_id, actor_id, route, key, request_sha256, response_status, "
+            "response_body, expires_at) VALUES "
+            "('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000002',"
+            "'afr_ingest_events',$1,'sha',200,'{}',now() + interval '24 hours')",
             key,
         )
-    # Different project reusing the same actor/key is a distinct scope (no cross-project leak).
-    await db.execute("INSERT INTO core.projects VALUES ('00000000-0000-4000-8000-000000000200','00000000-0000-4000-8000-000000000001','p-b','metadata_only',false,1,now())")
+    # Another project reusing the actor/key is a distinct scope (no cross-project leak).
     await db.execute(
-        "INSERT INTO core.idempotency (project_id, actor_id, route, key, request_sha256, response_status, response_body, expires_at) "
-        "VALUES ('00000000-0000-4000-8000-000000000200','00000000-0000-4000-8000-000000000002','afr_ingest_events',$1,'sha',201,'{}',now() + interval '24 hours')",
+        "INSERT INTO core.projects VALUES "
+        "('00000000-0000-4000-8000-000000000200','00000000-0000-4000-8000-000000000001',"
+        "'p-b','metadata_only',false,1,now())"
+    )
+    await db.execute(
+        "INSERT INTO core.idempotency "
+        "(project_id, actor_id, route, key, request_sha256, response_status, "
+        "response_body, expires_at) VALUES "
+        "('00000000-0000-4000-8000-000000000200','00000000-0000-4000-8000-000000000002',"
+        "'afr_ingest_events',$1,'sha',201,'{}',now() + interval '24 hours')",
         key,
     )
-    # Organization-scoped project-creation table has no project_id and is keyed by organization.
+    # Project-creation idempotency has no project_id and is keyed by organization.
     await db.execute(
-        "INSERT INTO core.project_creation_idempotency (organization_id, actor_id, route, key, request_sha256, response_status, response_body, expires_at) "
-        "VALUES ('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002','foundation_create_project',$1,'sha',201,'{}',now() + interval '24 hours')",
+        "INSERT INTO core.project_creation_idempotency "
+        "(organization_id, actor_id, route, key, request_sha256, response_status, "
+        "response_body, expires_at) VALUES "
+        "('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002',"
+        "'foundation_create_project',$1,'sha',201,'{}',now() + interval '24 hours')",
         key,
     )

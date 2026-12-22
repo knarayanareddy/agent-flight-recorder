@@ -12,7 +12,6 @@ not usable by alembic directly. Migrations may also be applied directly with
 psql, which remains the reference application path.
 '''
 
-import re
 from pathlib import Path
 
 from alembic import context

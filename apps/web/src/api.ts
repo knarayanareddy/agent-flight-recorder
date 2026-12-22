@@ -1,8 +1,9 @@
 import type {
   Problem,
-  RunSummary,
-  RunDetail,
-  Replay,
+  RunPage,
+  Run,
+  EventPage,
+  ReplayResult,
   CaseCreate,
   Case,
 } from './types'
@@ -18,62 +19,137 @@ declare global {
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '/api/v1'
 
+let bearerToken = ''
+
+/** Set the in-memory bearer token used for subsequent requests. */
+export function setBearerToken(token: string) {
+  bearerToken = token.trim()
+}
+
 class AfrApiError extends Error {
-  constructor(public problem: Problem) {
+  constructor(
+    public problem: Problem,
+    public status: number,
+  ) {
     super(problem.title || 'AfrApiError')
     this.name = 'AfrApiError'
   }
 }
 
-async function request(path: string, init?: RequestInit): Promise<Response> {
+function fallbackProblem(status: number, statusText: string, requestId: string): Problem {
+  return {
+    type: 'about:blank',
+    title: statusText || 'Request failed',
+    status,
+    code: 'invalid',
+    detail: statusText || 'Request failed',
+    request_id: requestId,
+  }
+}
+
+function newIdempotencyKey(): string {
+  return crypto.randomUUID()
+}
+
+interface RequestOptions extends Omit<RequestInit, 'body'> {
+  projectId?: string
+  idempotencyKey?: string
+  json?: unknown
+  body?: BodyInit | null
+}
+
+async function request(path: string, options: RequestOptions = {}): Promise<Response> {
+  const { projectId, idempotencyKey, json, headers, ...init } = options
+  const finalHeaders = new Headers(headers)
+  if (json !== undefined) {
+    finalHeaders.set('Content-Type', 'application/json')
+  }
+  if (bearerToken) {
+    finalHeaders.set('Authorization', `Bearer ${bearerToken}`)
+  }
+  if (projectId) {
+    finalHeaders.set('X-Project-ID', projectId)
+  }
+  if (idempotencyKey) {
+    finalHeaders.set('Idempotency-Key', idempotencyKey)
+  }
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
+    headers: finalHeaders,
+    body: json !== undefined ? JSON.stringify(json) : options.body,
   })
   if (!res.ok) {
-    let problem: Problem = { type: 'about:blank', title: res.statusText, status: res.status }
+    let problem = fallbackProblem(
+      res.status,
+      res.statusText,
+      res.headers.get('X-Request-ID') ?? '',
+    )
     try {
-      problem = (await res.json()) as Problem
+      const parsed = (await res.json()) as Partial<Problem>
+      problem = { ...problem, ...parsed }
     } catch {
       // ignore malformed error bodies
     }
-    throw new AfrApiError(problem)
-  }
-  if (res.status === 204 || res.headers.get('content-length') === '0') {
-    return res
+    throw new AfrApiError(problem, res.status)
   }
   return res
 }
 
 export { AfrApiError }
 
-export async function listRuns(params?: {
-  org_id?: string
-  project_id?: string
-  limit?: number
-}): Promise<RunSummary[]> {
+function pageQuery(params: { limit?: number; cursor?: string | null }): string {
   const q = new URLSearchParams()
-  if (params?.org_id) q.set('org_id', params.org_id)
-  if (params?.project_id) q.set('project_id', params.project_id)
-  if (params?.limit) q.set('limit', String(params.limit))
-  const res = await request(`/afr/runs?${q.toString()}`)
-  return (await res.json()) as RunSummary[]
+  if (params.limit) q.set('limit', String(params.limit))
+  if (params.cursor) q.set('cursor', params.cursor)
+  const rendered = q.toString()
+  return rendered ? `?${rendered}` : ''
 }
 
-export async function getRun(runId: string): Promise<RunDetail> {
-  const res = await request(`/afr/runs/${encodeURIComponent(runId)}`)
-  return (await res.json()) as RunDetail
+export async function listRuns(
+  projectId: string,
+  params: { limit?: number; cursor?: string | null } = {},
+): Promise<RunPage> {
+  const res = await request(
+    `/projects/${encodeURIComponent(projectId)}/afr/runs${pageQuery(params)}`,
+  )
+  return (await res.json()) as RunPage
 }
 
-export async function getReplay(replayId: string): Promise<Replay> {
-  const res = await request(`/afr/replays/${encodeURIComponent(replayId)}`)
-  return (await res.json()) as Replay
-}
-
-export async function createCase(body: CaseCreate): Promise<Case> {
-  const res = await request('/afr/cases', {
-    method: 'POST',
-    body: JSON.stringify(body),
+export async function getRun(runId: string, projectId: string): Promise<Run> {
+  const res = await request(`/afr/runs/${encodeURIComponent(runId)}`, {
+    projectId,
   })
+  return (await res.json()) as Run
+}
+
+export async function listEvents(
+  runId: string,
+  projectId: string,
+  params: { limit?: number; cursor?: string | null } = {},
+): Promise<EventPage> {
+  const res = await request(
+    `/afr/runs/${encodeURIComponent(runId)}/events${pageQuery(params)}`,
+    { projectId },
+  )
+  return (await res.json()) as EventPage
+}
+
+export async function getReplay(replayId: string, projectId: string): Promise<ReplayResult> {
+  const res = await request(`/afr/replays/${encodeURIComponent(replayId)}`, {
+    projectId,
+  })
+  return (await res.json()) as ReplayResult
+}
+
+export async function createCase(projectId: string, body: CaseCreate): Promise<Case> {
+  const res = await request(
+    `/projects/${encodeURIComponent(projectId)}/afr/cases`,
+    {
+      method: 'POST',
+      json: body,
+      idempotencyKey: newIdempotencyKey(),
+      projectId,
+    },
+  )
   return (await res.json()) as Case
 }

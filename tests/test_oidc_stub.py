@@ -7,10 +7,16 @@ isolation and through verify_token with explicit configure/unconfigure.
 '''
 
 import pytest
+from fastapi import HTTPException
+
+from src.api.deps import get_current_user
+from src.core.config import settings
 from src.core.oidc import (
+    OidcJwtVerifier,
     OidcStubProvider,
     TEST_ISSUER,
     configure_oidc_verifier,
+    get_production_verifier,
     verify_token_via_oidc,
 )
 from src.core.security import verify_token
@@ -112,3 +118,41 @@ def test_verify_token_reset_after_test():
 def test_issuer_constant_is_test_only():
     assert TEST_ISSUER == 'http://test-idp.local/oidc'
     assert 'example.com' not in TEST_ISSUER
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_strips_bearer_scheme(oidc_verifier, oidc_stub_provider):
+    token = oidc_stub_provider.issue_token(
+        user_id='user-4', organization_id='org-4', org_role='member',
+        project_roles={'proj-4': {'analyst'}},
+    )
+    ctx = await get_current_user(authorization=f'Bearer {token}')
+    assert ctx.user_id == 'user-4'
+    assert ctx.organization_id == 'org-4'
+    assert ctx.has_project_capability('proj-4', 'analyst')
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_rejects_missing_or_wrong_scheme(oidc_verifier, oidc_stub_provider):
+    token = oidc_stub_provider.issue_token(user_id='user-5', organization_id='org-5')
+    for authorization in (None, '', token, f'Basic {token}', 'Bearer  '):
+        with pytest.raises(HTTPException) as exc:
+            await get_current_user(authorization=authorization)
+        assert exc.value.status_code == 401
+
+
+def test_production_verifier_requires_configured_issuer_and_audience(monkeypatch):
+    import src.core.oidc as oidc_mod
+
+    monkeypatch.setattr(settings, 'OIDC_ISSUER', '')
+    monkeypatch.setattr(settings, 'OIDC_CLIENT_ID', '')
+    monkeypatch.setattr(oidc_mod, '_production_verifier', None)
+    monkeypatch.setattr(oidc_mod, '_production_config', None)
+    assert get_production_verifier() is None
+
+    monkeypatch.setattr(settings, 'OIDC_ISSUER', 'https://idp.example.org')
+    monkeypatch.setattr(settings, 'OIDC_CLIENT_ID', 'afr-client')
+    verifier = get_production_verifier()
+    assert isinstance(verifier, OidcJwtVerifier)
+    assert verifier.issuer == 'https://idp.example.org'
+    assert verifier.audience == 'afr-client'

@@ -1,43 +1,96 @@
-import { useEffect, useState } from 'react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
 import {
   BrowserRouter,
   Routes,
   Route,
   Link,
-  useParams,
   useLocation,
+  useNavigate,
+  useParams,
 } from 'react-router-dom'
 import {
   listRuns,
   getRun,
+  listEvents,
   getReplay,
   createCase,
+  setBearerToken,
   AfrApiError,
 } from './api'
 import type {
-  RunSummary,
-  RunDetail,
+  Run,
   Event,
   CaseCreate,
   Case,
-  Replay,
+  Check,
+  CaseMode,
   Problem,
   ReplayResult,
 } from './types'
+
+interface ApiContextValue {
+  token: string
+  setToken: (value: string) => void
+}
+
+const ApiContext = createContext<ApiContextValue>({
+  token: '',
+  setToken: () => {},
+})
+
+function useApi() {
+  return useContext(ApiContext)
+}
+
+function toProblem(err: unknown): Problem {
+  if (err instanceof AfrApiError) return err.problem
+  return {
+    type: 'about:blank',
+    title: 'Request failed',
+    status: 0,
+    code: 'invalid',
+    detail: err instanceof Error ? err.message : String(err),
+    request_id: '',
+  }
+}
+
+function projectQuery(
+  projectId: string,
+  extra: Record<string, string | null | undefined> = {},
+): string {
+  const q = new URLSearchParams()
+  if (projectId) q.set('project_id', projectId)
+  Object.entries(extra).forEach(([key, value]) => {
+    if (value) q.set(key, value)
+  })
+  const rendered = q.toString()
+  return rendered ? `?${rendered}` : ''
+}
 
 function ProblemBanner({ problem }: { problem: Problem }) {
   return (
     <div role="alert" style={problemStyle}>
       <h3 style={titleStyle}>{problem.title}</h3>
-      <p style={detailStyle}>{problem.detail ?? problem.status}</p>
-      <p style={instanceStyle}>{problem.instance ?? problem.type}</p>
+      <p style={detailStyle}>{problem.detail ?? problem.title}</p>
+      <p style={instanceStyle}>
+        code: {problem.code}
+        {problem.request_id ? ` · request_id: ${problem.request_id}` : ''}
+      </p>
     </div>
   )
 }
 
 const problemStyle = {
   padding: 16,
-  margin: 16,
+  margin: '16px 0',
   border: '1px solid #b91c1c',
   background: '#fef2f2',
   color: '#7f1d1d',
@@ -49,9 +102,9 @@ const instanceStyle = { margin: '4px 0 0', fontSize: 12, color: '#991b1b' }
 
 function stateBadge(state: string) {
   const color =
-    state === 'succeeded'
+    state === 'succeeded' || state === 'pass' || state === 'completed'
       ? '#15803d'
-      : state === 'failed' || state === 'error'
+      : state === 'failed' || state === 'error' || state === 'fail' || state === 'abandoned'
         ? '#b91c1c'
         : state === 'running' || state === 'leased'
           ? '#b45309'
@@ -73,83 +126,245 @@ function stateBadge(state: string) {
   )
 }
 
-function RunsList() {
-  const [runs, setRuns] = useState<RunSummary[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<Problem | null>(null)
-  const search = useLocation().search
-  const params = new URLSearchParams(search)
+function ApiProvider({ children }: { children: ReactNode }) {
+  const [token, setTokenState] = useState('')
+  const setToken = (value: string) => {
+    setBearerToken(value)
+    setTokenState(value)
+  }
+  return (
+    <ApiContext.Provider value={{ token, setToken }}>
+      {children}
+    </ApiContext.Provider>
+  )
+}
+
+function ApiControls() {
+  const { token, setToken } = useApi()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const params = new URLSearchParams(location.search)
+  const [projectDraft, setProjectDraft] = useState(params.get('project_id') ?? '')
+  const [tokenDraft, setTokenDraft] = useState(token)
 
   useEffect(() => {
+    setProjectDraft(new URLSearchParams(location.search).get('project_id') ?? '')
+  }, [location.search])
+
+  const applyProject = (event: FormEvent) => {
+    event.preventDefault()
+    const next = new URLSearchParams(location.search)
+    const trimmed = projectDraft.trim()
+    if (trimmed) next.set('project_id', trimmed)
+    else next.delete('project_id')
+    next.delete('cursor')
+    navigate({ pathname: location.pathname, search: next.toString() })
+  }
+
+  return (
+    <div style={controlsStyle}>
+      <form onSubmit={applyProject} style={controlRowStyle}>
+        <label style={labelStyle} htmlFor="project-id">
+          Project ID
+        </label>
+        <input
+          id="project-id"
+          style={controlInputStyle}
+          placeholder="project UUID"
+          value={projectDraft}
+          onChange={(e) => setProjectDraft(e.target.value)}
+        />
+        <button style={smallButtonStyle} type="submit">
+          Use project
+        </button>
+      </form>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          setToken(tokenDraft)
+        }}
+        style={controlRowStyle}
+      >
+        <label style={labelStyle} htmlFor="api-token">
+          Bearer token (memory only)
+        </label>
+        <input
+          id="api-token"
+          style={controlInputStyle}
+          type="password"
+          placeholder="OIDC access token"
+          autoComplete="off"
+          value={tokenDraft}
+          onChange={(e) => setTokenDraft(e.target.value)}
+        />
+        <button style={smallButtonStyle} type="submit">
+          Use token
+        </button>
+      </form>
+    </div>
+  )
+}
+
+const controlsStyle: CSSProperties = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: 12,
+  alignItems: 'center',
+  padding: '10px 24px',
+  borderBottom: '1px solid #cbd5e1',
+  background: '#f8fafc',
+  fontFamily: 'system-ui, sans-serif',
+  fontSize: 13,
+}
+const controlRowStyle = { display: 'flex', gap: 8, alignItems: 'center' }
+const controlInputStyle = {
+  padding: '4px 8px',
+  fontSize: 13,
+  border: '1px solid #cbd5e1',
+  borderRadius: 6,
+  width: 260,
+}
+const smallButtonStyle = {
+  padding: '4px 10px',
+  fontSize: 13,
+  fontWeight: 600,
+  color: '#fff',
+  background: '#2563eb',
+  border: 'none',
+  borderRadius: 6,
+  cursor: 'pointer',
+}
+
+function RunsList() {
+  const { token } = useApi()
+  const location = useLocation()
+  const params = new URLSearchParams(location.search)
+  const projectId = params.get('project_id') ?? ''
+  const cursor = params.get('cursor')
+  const [runs, setRuns] = useState<Run[]>([])
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<Problem | null>(null)
+
+  useEffect(() => {
+    if (!projectId) {
+      setRuns([])
+      setNextCursor(null)
+      setError(null)
+      setLoading(false)
+      return
+    }
+    let active = true
     setLoading(true)
-    listRuns({
-      org_id: params.get('org_id') || undefined,
-      project_id: params.get('project_id') || undefined,
-      limit: 50,
-    })
-      .then((data) => {
-        setRuns(data)
+    listRuns(projectId, { limit: 50, cursor })
+      .then((page) => {
+        if (!active) return
+        setRuns(page.items)
+        setNextCursor(page.next_cursor)
         setError(null)
       })
-      .catch((err: AfrApiError) => setError(err.problem))
-      .finally(() => setLoading(false))
-  }, [params.get('org_id'), params.get('project_id')])
+      .catch((err: unknown) => {
+        if (active) setError(toProblem(err))
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [projectId, cursor, token])
 
-  if (loading) return <p>Loading runs…</p>
-  if (error) return <ProblemBanner problem={error} />
-
-  const scope = params.get('project_id')
-    ? ` for project ${params.get('project_id')}`
-    : ''
   return (
     <div style={pageStyle}>
       <nav style={navStyle}>
-        <Link to="/afr/runs" style={linkStyle}>
+        <Link to={{ pathname: '/afr/runs', search: projectQuery(projectId) }} style={linkStyle}>
           Runs
         </Link>{' '}
-        <Link to="/afr/cases/new" style={linkStyle}>
+        <Link
+          to={{ pathname: '/afr/cases/new', search: projectQuery(projectId) }}
+          style={linkStyle}
+        >
           New case
         </Link>{' '}
         <span style={{ color: '#64748b', fontSize: 13 }}>
           Replay: /afr/replays/:id
         </span>
       </nav>
-      <h1 style={h1Style}>Flight runs{scope}</h1>
+      <h1 style={h1Style}>Flight runs</h1>
       <p style={hintStyle}>
-        Filter:&nbsp;<code>?org_id=…&amp;project_id=…</code>
+        Project filter:{' '}
+        <code>{projectId || 'set ?project_id=<uuid> or use the Project ID field above'}</code>
       </p>
-      <table style={tableStyle}>
-        <thead>
-          <tr>
-            <th style={thStyle}>Run ID</th>
-            <th style={thStyle}>Project</th>
-            <th style={thStyle}>State</th>
-            <th style={thStyle}>Events</th>
-            <th style={thStyle}>Created</th>
-          </tr>
-        </thead>
-        <tbody>
-          {runs.map((run) => (
-            <tr key={run.id} style={trStyle}>
-              <td style={tdStyle}>
-                <Link to={`/afr/runs/${run.id}`} style={cellLinkStyle}>
-                  {run.id}
-                </Link>
-              </td>
-              <td style={tdStyle}>{run.project_id}</td>
-              <td style={tdStyle}>{stateBadge(run.state)}</td>
-              <td style={tdStyle}>{run.event_count}</td>
-              <td style={tdStyle}>{new Date(run.created_at).toISOString()}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {runs.length === 0 && <p style={emptyStyle}>No runs yet.</p>}
+      {!projectId && <p style={emptyStyle}>Enter a project ID to load runs.</p>}
+      {error && <ProblemBanner problem={error} />}
+      {loading && <p>Loading runs…</p>}
+      {!loading && projectId && !error && (
+        <>
+          <table style={tableStyle}>
+            <thead>
+              <tr>
+                <th style={thStyle}>Run ID</th>
+                <th style={thStyle}>State</th>
+                <th style={thStyle}>Outcome</th>
+                <th style={thStyle}>Completeness</th>
+                <th style={thStyle}>Events</th>
+                <th style={thStyle}>Created</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runs.map((run) => (
+                <tr key={run.id} style={trStyle}>
+                  <td style={tdStyle}>
+                    <Link
+                      to={{
+                        pathname: `/afr/runs/${run.id}`,
+                        search: projectQuery(projectId),
+                      }}
+                      style={cellLinkStyle}
+                    >
+                      {run.id}
+                    </Link>
+                  </td>
+                  <td style={tdStyle}>{stateBadge(run.state)}</td>
+                  <td style={tdStyle}>{run.verified_outcome}</td>
+                  <td style={tdStyle}>
+                    {run.completeness.length > 0 ? run.completeness.join(', ') : 'complete'}
+                  </td>
+                  <td style={tdStyle}>{run.event_count}</td>
+                  <td style={tdStyle}>{new Date(run.created_at).toISOString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {runs.length === 0 && <p style={emptyStyle}>No runs yet.</p>}
+          <div style={pagerStyle}>
+            {cursor && (
+              <Link
+                to={{ pathname: '/afr/runs', search: projectQuery(projectId) }}
+                style={linkStyle}
+              >
+                &larr; First page
+              </Link>
+            )}
+            {nextCursor && (
+              <Link
+                to={{
+                  pathname: '/afr/runs',
+                  search: projectQuery(projectId, { cursor: nextCursor }),
+                }}
+                style={linkStyle}
+              >
+                Next page &rarr;
+              </Link>
+            )}
+          </div>
+        </>
+      )}
     </div>
   )
 }
 
-const pageStyle = { fontFamily: 'system-ui, sans-serif', maxWidth: 980, margin: '0 auto', padding: 24 }
+const pageStyle = { fontFamily: 'system-ui, sans-serif', maxWidth: 1080, margin: '0 auto', padding: 24 }
 const navStyle = { marginBottom: 20, paddingBottom: 12, borderBottom: '1px solid #e2e8f0' }
 const linkStyle = {
   textDecoration: 'none',
@@ -159,8 +374,8 @@ const linkStyle = {
 }
 const h1Style = { margin: '0 0 8px', fontSize: 24 }
 const hintStyle = { color: '#64748b', fontSize: 14, marginBottom: 16 }
-const tableStyle: React.CSSProperties = { width: '100%', borderCollapse: 'collapse' }
-const thStyle: React.CSSProperties = {
+const tableStyle: CSSProperties = { width: '100%', borderCollapse: 'collapse' }
+const thStyle: CSSProperties = {
   textAlign: 'left',
   padding: '8px 10px',
   borderBottom: '1px solid #e2e8f0',
@@ -168,84 +383,164 @@ const thStyle: React.CSSProperties = {
   color: '#475569',
 }
 const trStyle = { borderBottom: '1px solid #f1f5f9' }
-const tdStyle = { padding: '8px 10px', fontSize: 14 }
+const tdStyle = { padding: '8px 10px', fontSize: 14, verticalAlign: 'top' }
 const cellLinkStyle = { color: '#2563eb', textDecoration: 'none' }
 const emptyStyle = { color: '#64748b', marginTop: 16 }
+const pagerStyle = { display: 'flex', gap: 16, marginTop: 16 }
 
 function RunDetail() {
   const { run_id } = useParams<{ run_id: string }>()
-  const [run, setRun] = useState<RunDetail | null>(null)
-  const [loading, setLoading] = useState(true)
+  const { token } = useApi()
+  const location = useLocation()
+  const params = new URLSearchParams(location.search)
+  const projectId = params.get('project_id') ?? ''
+  const cursor = params.get('cursor')
+  const [run, setRun] = useState<Run | null>(null)
+  const [events, setEvents] = useState<Event[]>([])
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Problem | null>(null)
 
   useEffect(() => {
-    if (!run_id) return
+    if (!run_id || !projectId) {
+      setRun(null)
+      setEvents([])
+      setNextCursor(null)
+      setError(null)
+      setLoading(false)
+      return
+    }
+    let active = true
     setLoading(true)
-    getRun(run_id)
-      .then((data) => {
-        setRun(data)
+    Promise.all([
+      getRun(run_id, projectId),
+      listEvents(run_id, projectId, { limit: 50, cursor }),
+    ])
+      .then(([runData, eventPage]) => {
+        if (!active) return
+        setRun(runData)
+        setEvents(eventPage.items)
+        setNextCursor(eventPage.next_cursor)
         setError(null)
       })
-      .catch((err: AfrApiError) => setError(err.problem))
-      .finally(() => setLoading(false))
-  }, [run_id])
+      .catch((err: unknown) => {
+        if (active) setError(toProblem(err))
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [run_id, projectId, cursor, token])
 
-  if (loading) return <p>Loading run…</p>
-  if (error) return <ProblemBanner problem={error} />
-  if (!run) return null
-
-  const events: Event[] = run.events ?? []
   return (
     <div style={pageStyle}>
-      <Link to="/afr/runs" style={linkStyle}>
+      <Link to={{ pathname: '/afr/runs', search: projectQuery(projectId) }} style={linkStyle}>
         &larr; Runs
       </Link>
-      <h1 style={h1Style}>Run {run.id}</h1>
-      <div style={metaRowStyle}>
-        <span style={metaLabelStyle}>Project:</span>{' '}
-        <span style={metaValueStyle}>{run.project_id}</span>{' '}
-        <span style={metaLabelStyle}>State:</span>{' '}
-        {stateBadge(run.state)}{' '}
-        <span style={metaLabelStyle}>Events:</span>{' '}
-        <span style={metaValueStyle}>{run.event_count}</span>{' '}
-        <span style={metaLabelStyle}>Created:</span>{' '}
-        <span style={metaValueStyle}>{new Date(run.created_at).toISOString()}</span>
-      </div>
-      <table style={tableStyle}>
-        <thead>
-          <tr>
-            <th style={thStyle}>Seq</th>
-            <th style={thStyle}>Kind</th>
-            <th style={thStyle}>Actor</th>
-            <th style={thStyle}>Summary</th>
-            <th style={thStyle}>Recorded</th>
-            <th style={thStyle}>Metadata</th>
-          </tr>
-        </thead>
-        <tbody>
-          {events.map((ev) => (
-            <tr key={ev.id} style={trStyle}>
-              <td style={tdStyle}>{ev.seq}</td>
-              <td
-                style={{ ...tdStyle, fontFamily: 'monospace', fontSize: 13 }}
+      {!projectId && (
+        <p style={emptyStyle}>Set ?project_id=&lt;uuid&gt; or use the Project ID field above.</p>
+      )}
+      {error && <ProblemBanner problem={error} />}
+      {loading && <p>Loading run…</p>}
+      {!loading && run && (
+        <>
+          <h1 style={h1Style}>Run {run.id}</h1>
+          <div style={metaRowStyle}>
+            <span style={metaLabelStyle}>Project:</span>{' '}
+            <span style={metaValueStyle}>{run.project_id}</span>{' '}
+            <span style={metaLabelStyle}>State:</span>{' '}
+            {stateBadge(run.state)}{' '}
+            <span style={metaLabelStyle}>Revision:</span>{' '}
+            <span style={metaValueStyle}>{run.revision}</span>{' '}
+            <span style={metaLabelStyle}>Events:</span>{' '}
+            <span style={metaValueStyle}>{run.event_count}</span>{' '}
+            <span style={metaLabelStyle}>Outcome:</span>{' '}
+            <span style={metaValueStyle}>{run.verified_outcome}</span>{' '}
+            <span style={metaLabelStyle}>Completeness:</span>{' '}
+            <span style={metaValueStyle}>
+              {run.completeness.length > 0 ? run.completeness.join(', ') : 'complete'}
+            </span>{' '}
+            <span style={metaLabelStyle}>Created:</span>{' '}
+            <span style={metaValueStyle}>{new Date(run.created_at).toISOString()}</span>
+          </div>
+          <p style={hintStyle}>
+            <Link
+              to={{
+                pathname: '/afr/cases/new',
+                search: projectQuery(projectId, {
+                  run_id: run.id,
+                  run_revision: String(run.revision),
+                }),
+              }}
+              style={linkStyle}
+            >
+              Freeze regression case
+            </Link>
+          </p>
+          <table style={tableStyle}>
+            <thead>
+              <tr>
+                <th style={thStyle}>Seq</th>
+                <th style={thStyle}>Producer</th>
+                <th style={thStyle}>Event type</th>
+                <th style={thStyle}>Observed</th>
+                <th style={thStyle}>Capture policy</th>
+                <th style={thStyle}>Payload</th>
+              </tr>
+            </thead>
+            <tbody>
+              {events.map((ev) => (
+                <tr key={ev.event_id} style={trStyle}>
+                  <td style={tdStyle}>{ev.producer_seq}</td>
+                  <td style={tdStyle}>{ev.producer_id}</td>
+                  <td style={{ ...tdStyle, fontFamily: 'monospace', fontSize: 13 }}>
+                    {ev.event_type}
+                  </td>
+                  <td style={tdStyle}>{new Date(ev.observed_at).toISOString()}</td>
+                  <td style={{ ...tdStyle, fontFamily: 'monospace', fontSize: 12 }}>
+                    {ev.capture_policy_id}
+                  </td>
+                  <td style={tdStyle}>
+                    <pre style={metaPreStyle}>{JSON.stringify(ev.payload, null, 2)}</pre>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {events.length === 0 && <p style={emptyStyle}>No events yet.</p>}
+          <div style={pagerStyle}>
+            {cursor && (
+              <Link
+                to={{
+                  pathname: `/afr/runs/${run.id}`,
+                  search: projectQuery(projectId),
+                }}
+                style={linkStyle}
               >
-                {ev.kind}
-              </td>
-              <td style={tdStyle}>{ev.actor ?? '—'}</td>
-              <td style={tdStyle}>{ev.summary ?? '—'}</td>
-              <td style={tdStyle}>{new Date(ev.recorded_at).toISOString()}</td>
-              <td style={tdStyle}>
-                <pre style={metaPreStyle}>{JSON.stringify(ev.metadata, null, 2)}</pre>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+                &larr; First page
+              </Link>
+            )}
+            {nextCursor && (
+              <Link
+                to={{
+                  pathname: `/afr/runs/${run.id}`,
+                  search: projectQuery(projectId, { cursor: nextCursor }),
+                }}
+                style={linkStyle}
+              >
+                Next page &rarr;
+              </Link>
+            )}
+          </div>
+        </>
+      )}
     </div>
   )
 }
 
-const metaRowStyle: React.CSSProperties = {
+const metaRowStyle: CSSProperties = {
   display: 'flex',
   gap: 16,
   flexWrap: 'wrap',
@@ -267,37 +562,70 @@ const metaPreStyle = {
 }
 
 function CaseForm() {
-  const [fields, setFields] = useState<CaseCreate>({
-    case_id: '',
-    run_id: '',
-    title: '',
-    definition: {},
-    artifacts: [],
-  })
+  const { token } = useApi()
+  const location = useLocation()
+  const initialParams = new URLSearchParams(location.search)
+  const [projectId, setProjectId] = useState(initialParams.get('project_id') ?? '')
+  const [runId, setRunId] = useState(initialParams.get('run_id') ?? '')
+  const [runRevision, setRunRevision] = useState(
+    initialParams.get('run_revision') ?? '1',
+  )
+  const [name, setName] = useState('')
+  const [mode, setMode] = useState<CaseMode>('recorded')
+  const [checksText, setChecksText] = useState(
+    '[\n  {"kind": "json_equals", "path": "/ok", "expected": true}\n]',
+  )
+  const [fixtureText, setFixtureText] = useState('')
+  const [checksError, setChecksError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<Problem | null>(null)
   const [created, setCreated] = useState<Case | null>(null)
 
-  const handleChange = (key: keyof CaseCreate, value: unknown) => {
-    setFields((prev) => ({ ...prev, [key]: value }))
-  }
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault()
     setError(null)
+    setCreated(null)
+    let checks: Check[]
+    try {
+      const parsed = JSON.parse(checksText) as unknown
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        throw new Error('checks must be a non-empty JSON array')
+      }
+      checks = parsed as Check[]
+      setChecksError(null)
+    } catch (err: unknown) {
+      setChecksError(err instanceof Error ? err.message : 'invalid checks JSON')
+      return
+    }
+    const revision = Number(runRevision)
+    if (!Number.isInteger(revision) || revision < 1) {
+      setError({
+        type: 'about:blank',
+        title: 'Invalid run revision',
+        status: 0,
+        code: 'invalid',
+        detail: 'run_revision must be a positive integer',
+        request_id: '',
+      })
+      return
+    }
+    const body: CaseCreate = {
+      run_id: runId.trim(),
+      run_revision: revision,
+      name: name.trim(),
+      mode,
+      checks,
+      fixture_artifact_ids: fixtureText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    }
     setSubmitting(true)
     try {
-      const body: CaseCreate = {
-        case_id: fields.case_id,
-        run_id: fields.run_id,
-        title: fields.title,
-        definition: fields.definition,
-        artifacts: fields.artifacts.filter(Boolean),
-      }
-      const caze = await createCase(body)
+      const caze = await createCase(projectId.trim(), body)
       setCreated(caze)
     } catch (err: unknown) {
-      setError(err instanceof AfrApiError ? err.problem : { type: 'about:blank', title: 'Create failed', status: 0 })
+      setError(toProblem(err))
     } finally {
       setSubmitting(false)
     }
@@ -305,86 +633,114 @@ function CaseForm() {
 
   return (
     <div style={pageStyle}>
-      <Link to="/afr/runs" style={linkStyle}>
+      <Link to={{ pathname: '/afr/runs', search: projectQuery(projectId) }} style={linkStyle}>
         &larr; Runs
       </Link>
       <h1 style={h1Style}>Create frozen case</h1>
       {error && <ProblemBanner problem={error} />}
       {created && (
         <div style={okStyle}>
-          <strong>Case frozen:</strong> {created.case_id}&nbsp;·&nbsp;state{' '}
-          {stateBadge(created.state)}&nbsp;·&nbsp;manifest{' '}
+          <strong>Case frozen:</strong> {created.id}&nbsp;·&nbsp;version{' '}
+          {created.version}&nbsp;·&nbsp;manifest{' '}
           <code style={codeStyle}>{created.manifest_sha256}</code>
         </div>
       )}
       <form onSubmit={handleSubmit} style={formStyle}>
-        <fieldset disabled={submitting}>
+        <fieldset disabled={submitting} style={fieldsetStyle}>
           <div style={fieldRowStyle}>
-            <label style={labelStyle}>case_id</label>
+            <label style={labelStyle} htmlFor="case-project">
+              project_id
+            </label>
             <input
+              id="case-project"
               style={inputStyle}
-              name="case_id"
-              placeholder="e.g. case-2024-001"
+              placeholder="project UUID"
               required
-              value={fields.case_id}
-              onChange={(e) => handleChange('case_id', e.target.value)}
+              value={projectId}
+              onChange={(e) => setProjectId(e.target.value)}
             />
           </div>
           <div style={fieldRowStyle}>
-            <label style={labelStyle}>run_id</label>
+            <label style={labelStyle} htmlFor="case-run">
+              run_id
+            </label>
             <input
+              id="case-run"
               style={inputStyle}
-              name="run_id"
-              placeholder="run id from /afr/runs"
+              placeholder="run UUID from /afr/runs"
               required
-              value={fields.run_id}
-              onChange={(e) => handleChange('run_id', e.target.value)}
+              value={runId}
+              onChange={(e) => setRunId(e.target.value)}
             />
           </div>
           <div style={fieldRowStyle}>
-            <label style={labelStyle}>title</label>
+            <label style={labelStyle} htmlFor="case-revision">
+              run_revision
+            </label>
             <input
+              id="case-revision"
               style={inputStyle}
-              name="title"
-              placeholder="case title"
+              type="number"
+              min={1}
               required
-              value={fields.title}
-              onChange={(e) => handleChange('title', e.target.value)}
+              value={runRevision}
+              onChange={(e) => setRunRevision(e.target.value)}
             />
           </div>
           <div style={fieldRowStyle}>
-            <label style={labelStyle}>artifacts (comma-separated artifact ids)</label>
+            <label style={labelStyle} htmlFor="case-name">
+              name
+            </label>
             <input
+              id="case-name"
               style={inputStyle}
-              name="artifacts"
-              placeholder="art-1, art-2"
-              value={fields.artifacts.join(', ')}
-              onChange={(e) =>
-                handleChange(
-                  'artifacts',
-                  e.target.value.split(',').map((s) => s.trim()).filter(Boolean),
-                )
-              }
+              placeholder="case name"
+              required
+              maxLength={120}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
             />
           </div>
           <div style={fieldRowStyle}>
-            <label style={labelStyle}>definition (JSON)</label>
+            <label style={labelStyle} htmlFor="case-mode">
+              mode
+            </label>
+            <select
+              id="case-mode"
+              style={inputStyle}
+              value={mode}
+              onChange={(e) => setMode(e.target.value as CaseMode)}
+            >
+              <option value="recorded">recorded</option>
+              <option value="visual">visual</option>
+            </select>
+          </div>
+          <div style={fieldRowStyle}>
+            <label style={labelStyle} htmlFor="case-checks">
+              checks (JSON array)
+            </label>
             <textarea
+              id="case-checks"
               style={textareaStyle}
-              name="definition"
-              placeholder='{"mode": "recorded", "checks": [...]}'
               required
-              value={JSON.stringify(fields.definition, null, 2)}
-              onChange={(e) => {
-                try {
-                  handleChange('definition', JSON.parse(e.target.value) || {})
-                } catch {
-                  // keep previous valid value while typing
-                }
-              }}
+              value={checksText}
+              onChange={(e) => setChecksText(e.target.value)}
+            />
+            {checksError && <span style={fieldErrorStyle}>{checksError}</span>}
+          </div>
+          <div style={fieldRowStyle}>
+            <label style={labelStyle} htmlFor="case-fixtures">
+              fixture_artifact_ids (comma-separated artifact UUIDs)
+            </label>
+            <input
+              id="case-fixtures"
+              style={inputStyle}
+              placeholder="artifact-1, artifact-2"
+              value={fixtureText}
+              onChange={(e) => setFixtureText(e.target.value)}
             />
           </div>
-          <button style={buttonStyle} type="submit" disabled={submitting}>
+          <button style={buttonStyle} type="submit" disabled={submitting || !token}>
             {submitting ? 'Freezing…' : 'Freeze case'}
           </button>
         </fieldset>
@@ -402,18 +758,27 @@ const okStyle = {
   color: '#065f46',
   borderRadius: 6,
 }
-const formStyle: React.CSSProperties = {
+const formStyle: CSSProperties = {
   marginTop: 16,
   display: 'flex',
   flexDirection: 'column',
   gap: 12,
 }
-const fieldRowStyle: React.CSSProperties = {
+const fieldsetStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 12,
+  border: 'none',
+  padding: 0,
+  margin: 0,
+}
+const fieldRowStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   gap: 4,
 }
 const labelStyle = { fontSize: 13, fontWeight: 600, color: '#334155' }
+const fieldErrorStyle = { fontSize: 12, color: '#b91c1c' }
 const inputStyle = {
   padding: '6px 10px',
   fontSize: 14,
@@ -444,78 +809,105 @@ const buttonStyle = {
 
 function ReplayDetail() {
   const { id } = useParams<{ id: string }>()
-  const [replay, setReplay] = useState<Replay | null>(null)
-  const [loading, setLoading] = useState(true)
+  const { token } = useApi()
+  const location = useLocation()
+  const params = new URLSearchParams(location.search)
+  const projectId = params.get('project_id') ?? ''
+  const [replay, setReplay] = useState<ReplayResult | null>(null)
+  const [pending, setPending] = useState(false)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Problem | null>(null)
 
   useEffect(() => {
-    if (!id) return
+    if (!id || !projectId) {
+      setReplay(null)
+      setPending(false)
+      setError(null)
+      setLoading(false)
+      return
+    }
+    let active = true
     setLoading(true)
-    getReplay(id)
+    getReplay(id, projectId)
       .then((data) => {
+        if (!active) return
         setReplay(data)
+        setPending(false)
         setError(null)
       })
-      .catch((err: AfrApiError) => setError(err.problem))
-      .finally(() => setLoading(false))
-  }, [id])
-
-  const result = replay?.result as ReplayResult | undefined
-  const terminal = replay?.state === 'succeeded' || replay?.state === 'failed' || replay?.state === 'error'
-
-  if (loading) return <p>Loading replay…</p>
-  if (error) return <ProblemBanner problem={error} />
-  if (!replay) return null
+      .catch((err: unknown) => {
+        if (!active) return
+        if (err instanceof AfrApiError && err.problem.status === 409) {
+          setReplay(null)
+          setPending(true)
+          setError(null)
+          return
+        }
+        setPending(false)
+        setError(toProblem(err))
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [id, projectId, token])
 
   return (
     <div style={pageStyle}>
-      <Link to="/afr/runs" style={linkStyle}>
+      <Link to={{ pathname: '/afr/runs', search: projectQuery(projectId) }} style={linkStyle}>
         &larr; Runs
       </Link>
-      <h1 style={h1Style}>Replay {replay.id}</h1>
-      <div style={metaRowStyle}>
-        <span style={metaLabelStyle}>Case:</span>{' '}
-        <span style={metaValueStyle}>{replay.case_id}</span>{' '}
-        <span style={metaLabelStyle}>Project:</span>{' '}
-        <span style={metaValueStyle}>{replay.project_id}</span>{' '}
-        <span style={metaLabelStyle}>State:</span>{' '}
-        {stateBadge(replay.state)}
-        {terminal && result ? (
-          <>
-            {' '}
+      {!projectId && (
+        <p style={emptyStyle}>Set ?project_id=&lt;uuid&gt; or use the Project ID field above.</p>
+      )}
+      {error && <ProblemBanner problem={error} />}
+      {loading && <p>Loading replay…</p>}
+      {!loading && pending && (
+        <p style={hintStyle}>
+          Replay is not terminal yet (409). Refresh later for the persisted result.
+        </p>
+      )}
+      {!loading && replay && (
+        <>
+          <h1 style={h1Style}>Replay {replay.id}</h1>
+          <div style={metaRowStyle}>
+            <span style={metaLabelStyle}>Case:</span>{' '}
+            <span style={metaValueStyle}>{replay.case_id}</span>{' '}
+            <span style={metaLabelStyle}>Job:</span>{' '}
+            <span style={metaValueStyle}>{replay.job_id}</span>{' '}
+            <span style={metaLabelStyle}>State:</span>{' '}
+            {stateBadge(replay.state)}{' '}
             <span style={metaLabelStyle}>Network calls:</span>{' '}
-            <span style={metaValueStyle}>{result.network_calls}</span>{' '}
+            <span style={metaValueStyle}>{replay.network_calls}</span>{' '}
             <span style={metaLabelStyle}>Checks:</span>{' '}
             <span style={metaValueStyle}>
-              {result.checks.filter((c) => c.outcome === 'pass').length} /
-              {result.checks.length} passed
-            </span>
-          </>
-        ) : null}
-      </div>
-      {result && (
-        <table style={tableStyle}>
-          <thead>
-            <tr>
-              <th style={thStyle}>#</th>
-              <th style={thStyle}>Outcome</th>
-              <th style={thStyle}>Reason</th>
-            </tr>
-          </thead>
-          <tbody>
-            {result.checks.map((c: { index: number; outcome: string; reason: string | null }) => (
-              <tr key={c.index} style={trStyle}>
-                <td style={tdStyle}>{c.index}</td>
-                <td style={tdStyle}>{stateBadge(c.outcome)}</td>
-                <td style={tdStyle}>{c.reason ?? '—'}</td>
+              {replay.checks.filter((c) => c.outcome === 'pass').length} /{' '}
+              {replay.checks.length} passed
+            </span>{' '}
+            <span style={metaLabelStyle}>Manifest:</span>{' '}
+            <code style={codeStyle}>{replay.manifest_sha256}</code>
+          </div>
+          <table style={tableStyle}>
+            <thead>
+              <tr>
+                <th style={thStyle}>#</th>
+                <th style={thStyle}>Outcome</th>
+                <th style={thStyle}>Reason</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {!result && terminal && <p style={emptyStyle}>No result payload recorded.</p>}
-      {replay.state === 'running' && (
-        <p style={hintStyle}>Replay is running; refresh to poll for the terminal result.</p>
+            </thead>
+            <tbody>
+              {replay.checks.map((check) => (
+                <tr key={check.index} style={trStyle}>
+                  <td style={tdStyle}>{check.index}</td>
+                  <td style={tdStyle}>{stateBadge(check.outcome)}</td>
+                  <td style={tdStyle}>{check.reason}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
       )}
     </div>
   )
@@ -524,13 +916,16 @@ function ReplayDetail() {
 export default function App() {
   return (
     <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<Link to="/afr/runs">Go to runs</Link>} />
-        <Route path="/afr/runs" element={<RunsList />} />
-        <Route path="/afr/runs/:run_id" element={<RunDetail />} />
-        <Route path="/afr/cases/new" element={<CaseForm />} />
-        <Route path="/afr/replays/:id" element={<ReplayDetail />} />
-      </Routes>
+      <ApiProvider>
+        <ApiControls />
+        <Routes>
+          <Route path="/" element={<Link to="/afr/runs">Go to runs</Link>} />
+          <Route path="/afr/runs" element={<RunsList />} />
+          <Route path="/afr/runs/:run_id" element={<RunDetail />} />
+          <Route path="/afr/cases/new" element={<CaseForm />} />
+          <Route path="/afr/replays/:id" element={<ReplayDetail />} />
+        </Routes>
+      </ApiProvider>
     </BrowserRouter>
   )
 }

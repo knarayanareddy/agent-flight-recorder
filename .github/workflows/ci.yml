@@ -40,5 +40,9 @@ jobs:
 
     - name: Verify Fail-Closed Release Gate
       run: |
-        # In B00 baseline, release gate must exit 1 (fail-closed)
-        python scripts/release_gate.py && exit 1 || echo "Gate correctly failed closed"
+        if python scripts/release_gate.py; then
+          echo "Release gate unexpectedly passed"
+          exit 1
+        else
+          echo "Gate correctly failed closed"
+        fi

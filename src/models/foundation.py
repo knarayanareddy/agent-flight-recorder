@@ -14,7 +14,6 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     DateTime,
-    ForeignKey,
     ForeignKeyConstraint,
     Integer,
     Numeric,
@@ -164,7 +163,10 @@ class Job(Base):
     __tablename__ = 'jobs'
     __table_args__ = (
         ForeignKeyConstraint(['project_id'], ['core.projects.id']),
-        CheckConstraint("state IN ('queued','leased','running','cancel_requested','succeeded','failed','timed_out','cancelled','failed_unknown_effect')"),
+        CheckConstraint(
+            "state IN ('queued','leased','running','cancel_requested','succeeded',"
+            "'failed','timed_out','cancelled','failed_unknown_effect')"
+        ),
         CheckConstraint("jsonb_typeof(payload) = 'object'"),
         CheckConstraint('attempt >= 0'),
         {'schema': 'core'},

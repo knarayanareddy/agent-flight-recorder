@@ -8,8 +8,6 @@ test_postgres_gated.py and require a real PostgreSQL 16 instance.
 from pathlib import Path
 import re
 
-import pytest
-
 from pglast import parse_sql
 
 MIGRATIONS = sorted(Path(__file__).resolve().parents[2].joinpath('database/migrations').glob('*.sql'))
