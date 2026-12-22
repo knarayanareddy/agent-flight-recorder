@@ -1,9 +1,9 @@
 '''AFR replay worker: fenced lease execution through the transactional outbox.
 
-Claims queued afr.replay jobs with PostgreSKIP LOCKED, executes recorded replay
-fail-closed (zero network calls, no live fallback), and finalizes only while
-the lease fence is still active. Stale completions are rejected, never treated
-as success. Cancelled jobs stay terminal.
+Claims queued afr.replay jobs with PostgreSQL SKIP LOCKED, executes recorded
+replay fail-closed (zero network calls, no live fallback), and finalizes only
+while the lease fence is still active. Stale completions are rejected, never
+treated as success. Cancelled jobs stay terminal.
 '''
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ WITH candidate AS (
     ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1
 )
 UPDATE core.jobs j
-SET state = ' leased', attempt = j.attempt + 1, fence = j.fence + 1,
-    lease_until = now() + interval '30 seconds',
+SET state = 'leased', attempt = j.attempt + 1, fence = j.fence + 1,
+    lease_until = now() + make_interval(secs => CAST(:lease_seconds AS double precision)),
     revision = j.revision + 1, updated_at = now()
 FROM candidate c
 WHERE j.id = c.id
@@ -49,7 +49,13 @@ RETURNING *;
 
 ATTEMPT_INSERT = '''
 INSERT INTO core.job_attempts (project_id, job_id, attempt, fence, state, started_at, finished_at)
-VALUES (:project_id, :job_id, :attempt, :fence, :state, now(), :finished_at);
+VALUES (:project_id, :job_id, :attempt, :fence, :state, now(), NULL);
+'''
+
+ATTEMPT_FINISH = '''
+UPDATE core.job_attempts
+SET state = :state, finished_at = now()
+WHERE project_id = :project_id AND job_id = :job_id AND attempt = :attempt;
 '''
 
 OUTBOX_MARK_DELIVERED = '''
@@ -60,7 +66,9 @@ WHERE kind = 'afr.replay.requested'
   AND delivered_at IS NULL;
 '''
 
-TERMINAL_FOR = {'pass': 'succeeded', 'fail': 'failed', 'error': 'failed'}
+TERMINAL_FOR = {
+    'pass': 'succeeded', 'fail': 'failed', 'error': 'failed', 'unscored': 'succeeded',
+}
 
 
 class ReplayWorker:
@@ -80,10 +88,17 @@ class ReplayWorker:
         self._stop.set()
 
     async def _claim(self, db: AsyncSession, project_id: str):
-        result = await db.execute(text(LEASE_SQL), {'project_id': project_id})
+        result = await db.execute(
+            text(LEASE_SQL),
+            {'project_id': project_id, 'lease_seconds': float(self.lease_seconds)},
+        )
         row = result.mappings().first()
         await db.commit()  # lease claim is its own short transaction
-        return dict(row) if row else None
+        if not row:
+            return None
+        claimed = dict(row)
+        claimed['id'] = str(claimed['id'])
+        return claimed
 
     async def _complete(
         self, db: AsyncSession, project_id: str, job_id: uuid.UUID, fence: int,
@@ -97,7 +112,6 @@ class ReplayWorker:
                 'result_id': str(result_id) if result_id else None,
             },
         )
-        await db.commit()
         return result.rowcount == 1
 
     async def _record_attempt(
@@ -109,28 +123,46 @@ class ReplayWorker:
             {
                 'project_id': project_id, 'job_id': str(job_id), 'attempt': attempt,
                 'fence': fence, 'state': state,
-                'finished_at': None,
             },
         )
-        await db.commit()
+
+    async def _finish_attempt(
+        self, db: AsyncSession, project_id: str, job_id: uuid.UUID, attempt: int,
+        state: str,
+    ) -> None:
+        await db.execute(
+            text(ATTEMPT_FINISH),
+            {
+                'project_id': project_id, 'job_id': str(job_id),
+                'attempt': attempt, 'state': state,
+            },
+        )
 
     async def process_job(self, project_id: str, claimed: dict) -> str:
-        job_id = uuid.UUID(claimed['id'])
-        replay_id = uuid.UUID(claimed['payload']['replay_id'])
+        job_id = uuid.UUID(str(claimed['id']))
+        replay_id = uuid.UUID(str(claimed['payload']['replay_id']))
         attempt = int(claimed['attempt'])
         fence = int(claimed['fence'])
 
         async with AsyncSessionLocal() as db:
+            # Keep this transaction-local context for the whole attempt; the
+            # service finalizes without committing so attempt and outbox writes
+            # share the same transaction.
             await db.execute(
                 text("SELECT set_config('baseline.project_id', :pid, true)"),
                 {'pid': project_id},
             )
 
             job = await db.get(Job, job_id)
-            if job is None or job.state not in {'queued', 'leased'}:
+            if job is None:
+                await db.rollback()
                 return 'gone'
+            if job.state not in {'queued', 'leased'} or job.fence != fence:
+                state = job.state
+                await db.rollback()
+                return 'gone' if state == 'cancelled' else 'stale'
 
-            await self._record_attempt(db, uuid.UUID(project_id), job_id, attempt, fence, 'running')
+            await self._record_attempt(db, project_id, job_id, attempt, fence, 'running')
 
             svc = FlightRecorderService(db, artifact_store=self._store)
             try:
@@ -138,20 +170,29 @@ class ReplayWorker:
             except ValueError as exc:
                 logger.warning('Replay %s cannot be computed: %s', replay_id, exc)
                 ok = await self._complete(
-                    db, project_id, job_id, fence, 'failed', replay_id,
+                    db, project_id, job_id, fence, 'failed', None,
                 )
-                return 'failed' if ok else 'stale'
+                if not ok:
+                    await db.rollback()
+                    return 'stale'
+                await self._finish_attempt(db, project_id, job_id, attempt, 'failed')
+                await db.execute(text(OUTBOX_MARK_DELIVERED), {'job_id': str(job_id)})
+                await db.commit()
+                return 'failed'
 
             terminal_state = TERMINAL_FOR.get(result['state'], 'failed')
-            ok = await self._complete(
-                db, project_id, job_id, fence, terminal_state, replay_id,
+            ok = await svc.finalize_replay(
+                replay_id, result, job_id, fence, commit=False,
             )
             if not ok:
-                logger.warning('Replay %s fence mismatch; attempt %d abandoned', replay_id, attempt)
+                await db.rollback()
+                logger.warning(
+                    'Replay %s fence mismatch; attempt %d abandoned', replay_id, attempt,
+                )
                 return 'stale'
 
-            await svc.finalize_replay(replay_id, result, job_id, fence)
-            await db.execute(text(OUTBOX_MARK_DELIVERED), {'job_id': job_id})
+            await self._finish_attempt(db, project_id, job_id, attempt, terminal_state)
+            await db.execute(text(OUTBOX_MARK_DELIVERED), {'job_id': str(job_id)})
             await db.commit()
             return terminal_state
 

@@ -31,8 +31,8 @@ class ArtifactStore(Protocol):
 
 
 class FilesystemArtifactStore:
-    def __init__(self, root: str | Path = settings.ARTIFACT_STORAGE_PATH):
-        self.root = Path(root)
+    def __init__(self, root: str | Path | None = None):
+        self.root = Path(root or settings.ARTIFACT_STORAGE_PATH)
         self.root.mkdir(parents=True, exist_ok=True)
 
     def _path(self, artifact_id: uuid.UUID) -> Path:
@@ -99,7 +99,7 @@ class ArtifactService:
                 expected_size=byte_size, expected_sha256=sha256, expires_at=expires_at,
             ))
             self.db.add(Artifact(
-                id=artifact_id, project_id=pid, sha256='', byte_size=0,
+                id=artifact_id, project_id=pid, sha256=sha256, byte_size=byte_size,
                 media_type=media_type, classification=classification,
                 state='pending', storage_key=f'uploads/{upload_id}',
                 expires_at=expires_at,
@@ -131,6 +131,24 @@ class ArtifactService:
         upload = await self.db.scalar(select(Upload).where(Upload.id == uuid.UUID(upload_id)))
         if upload is None:
             raise HTTPException(status_code=404, detail={'code': 'not_found', 'message': 'upload not found'})
+        if upload.expires_at <= datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=409,
+                detail={'code': 'conflict', 'message': 'upload has expired'},
+            )
+        if upload.finalized_at is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={'code': 'conflict', 'message': 'upload is already finalized'},
+            )
+        artifact = await self.db.scalar(
+            select(Artifact).where(Artifact.id == upload.artifact_id)
+        )
+        if artifact is None or artifact.state != 'pending':
+            raise HTTPException(
+                status_code=409,
+                detail={'code': 'conflict', 'message': 'upload artifact is not pending'},
+            )
         if len(data) != upload.expected_size:
             raise HTTPException(
                 status_code=409,
@@ -145,6 +163,19 @@ class ArtifactService:
         upload = await self.db.scalar(select(Upload).where(Upload.id == uuid.UUID(upload_id)))
         if upload is None:
             raise HTTPException(status_code=404, detail={'code': 'not_found', 'message': 'upload not found'})
+        artifact = await self.db.scalar(select(Artifact).where(Artifact.id == upload.artifact_id))
+        if artifact is None:
+            raise HTTPException(status_code=404, detail={'code': 'not_found', 'message': 'artifact not found'})
+        if artifact.state == 'quarantined':
+            raise HTTPException(
+                status_code=409,
+                detail={'code': 'conflict', 'message': 'artifact is quarantined'},
+            )
+        if upload.expires_at <= datetime.now(timezone.utc) and artifact.state != 'ready':
+            raise HTTPException(
+                status_code=409,
+                detail={'code': 'conflict', 'message': 'upload has expired'},
+            )
         if sha256 != upload.expected_sha256:
             raise HTTPException(
                 status_code=409,
@@ -159,15 +190,12 @@ class ArtifactService:
         actual_sha = hashlib.sha256(data).hexdigest()
         if actual_sha != sha256:
             # quarantine: hash mismatch never becomes readable
-            artifact = await self.db.scalar(select(Artifact).where(Artifact.id == upload.artifact_id))
-            if artifact is not None:
-                artifact.state = 'quarantined'
-                await self.db.commit()
+            artifact.state = 'quarantined'
+            await self.db.commit()
             raise HTTPException(
                 status_code=409,
                 detail={'code': 'conflict', 'message': 'content hash verification failed; artifact quarantined'},
             )
-        artifact = await self.db.scalar(select(Artifact).where(Artifact.id == upload.artifact_id))
         artifact.sha256 = sha256
         artifact.byte_size = byte_size
         artifact.state = 'ready'

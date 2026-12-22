@@ -80,7 +80,7 @@
     "database/migrations/001_baseline.sql": "6650211088e002f5cd3205de8e8338bc3996acd1fc85a3ed33c6ba6eab8807ec",
     "database/migrations/002_roles.sql": "e78868612dfdfb9a20d300bc38e6addb7d1ec6b156d7af9d13df70ccbfcf8a89",
     "infra/Caddyfile": "edcc742175e1ce9e01ed048c12abb94707ac471edda42322fd74ecf19c36c311",
-    "infra/compose.yaml": "794de355b239dc038f9bd3554ad77029e46e09c227be74d14bb9b3e52647c185",
+    "infra/compose.yaml": "1c229db5853bd4b95460ad21c7b854f1a74d834f63562f5b03b93577edf6c458",
     "infra/runtime-policy.yaml": "a600469de6724d3db79ff62d412065d6bd243dbe17a411a602d961a372b929b6",
     "infra/upstream-image-lock.json": "a10b561401caccdf9d71997c88b3757d9745b5f4fc7a8639c31d5eb200064f54",
     "fixtures/document-evidence.json": "d517929aa785349376eef381d8ea49e48bee4b1441a0551c003b09087d05bcd3",

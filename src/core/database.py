@@ -1,4 +1,5 @@
 """Asynchronous database engine and session dependency."""
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from sqlalchemy.orm import declarative_base
 from src.core.config import settings
@@ -31,3 +32,18 @@ async def get_db_session() -> AsyncSession:
         except Exception:
             await session.rollback()
             raise
+
+
+async def set_rls_context(
+    db: AsyncSession, organization_id: str, project_id: str | None = None,
+) -> None:
+    """Set transaction-local RLS context for the current session."""
+    await db.execute(
+        text("SELECT set_config('baseline.organization_id', :oid, true)"),
+        {'oid': organization_id},
+    )
+    if project_id:
+        await db.execute(
+            text("SELECT set_config('baseline.project_id', :pid, true)"),
+            {'pid': project_id},
+        )

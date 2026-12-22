@@ -5,12 +5,11 @@ their B04/B05 backing is connected; project creation and listing are implemented
 against PostgreSQL with scoped idempotency and RLS context set transactionally.
 '''
 
-from typing import List
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, Path as PathParam, status
+from fastapi import APIRouter, Body, Depends, Header, Path as PathParam, Query, status
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.deps import (
@@ -20,7 +19,7 @@ from src.api.deps import (
     require_org_admin,
     verify_idempotency_key,
 )
-from src.core.database import get_db_session
+from src.core.database import get_db_session, set_rls_context
 from src.core.security import UserContext
 from src.services.artifact import ArtifactService, FilesystemArtifactStore
 from src.services.afr import FlightRecorderService
@@ -40,15 +39,7 @@ def _afr_service(db: AsyncSession = Depends(get_db_session)) -> FlightRecorderSe
 
 async def _set_context(db: AsyncSession, user: UserContext, project_id: str | None = None):
     """Set transaction-local RLS context; local=true resets at commit/rollback."""
-    await db.execute(
-        text("SELECT set_config('baseline.organization_id', :oid, true)"),
-        {'oid': user.organization_id},
-    )
-    if project_id:
-        await db.execute(
-            text("SELECT set_config('baseline.project_id', :pid, true)"),
-            {'pid': project_id},
-        )
+    await set_rls_context(db, user.organization_id, project_id)
 
 
 class ProjectCreate(BaseModel):
@@ -68,13 +59,21 @@ class Project(BaseModel):
     created_at: str
 
 
+class ProjectPage(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    items: list[Project]
+    next_cursor: str | None
+
+
 class UploadCreate(BaseModel):
     model_config = ConfigDict(extra='forbid')
     filename: str = Field(min_length=1, max_length=200)
-    media_type: str = 'application/octet-stream'
-    byte_size: int = Field(ge=1)
-    expected_sha256: str
-    classification: str = 'synthetic'
+    media_type: Literal[
+        'application/pdf', 'application/json', 'application/zip', 'text/plain'
+    ]
+    byte_size: int = Field(ge=1, le=104857600)
+    sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    classification: Literal['synthetic', 'public_authorized', 'sensitive']
 
 
 class Upload(BaseModel):
@@ -88,7 +87,7 @@ class Upload(BaseModel):
 
 class UploadFinalize(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    sha256: str
+    sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
     byte_size: int = Field(ge=1)
 
 
@@ -140,23 +139,51 @@ async def foundation_create_project(
     )
 
 
-@router.get('/projects', response_model=List[Project])
+@router.get('/projects', response_model=ProjectPage)
 async def foundation_list_projects(
+    limit: int = Query(50, ge=1, le=100),
+    cursor: str | None = Query(None, max_length=2048),
     user: UserContext = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
     svc: FlightRecorderService = Depends(_afr_service),
 ):
     await _set_context(db, user)
-    from sqlalchemy import select
+    from sqlalchemy import and_, or_, select
+    from src.core.paging import (
+        build_next_cursor,
+        decode_cursor,
+        parse_cursor_datetime,
+        parse_cursor_uuid,
+    )
     from src.models.foundation import Project as ProjectRow
-    rows = (await db.scalars(select(ProjectRow))).all()
-    return [
+    filters: dict[str, object] = {}
+    scope = str(user.organization_id)
+    q = select(ProjectRow)
+    if cursor:
+        sort_values = decode_cursor(
+            cursor, 'foundation.projects', scope, filters, sort_length=2,
+        )
+        created_at = parse_cursor_datetime(sort_values[0])
+        last_id = parse_cursor_uuid(sort_values[1])
+        q = q.where(or_(
+            ProjectRow.created_at < created_at,
+            and_(ProjectRow.created_at == created_at, ProjectRow.id < last_id),
+        ))
+    q = (q.order_by(ProjectRow.created_at.desc(), ProjectRow.id.desc())
+         .limit(limit + 1))
+    rows = list((await db.scalars(q)).all())
+    page = rows[:limit]
+    return ProjectPage(items=[
         Project(
             id=str(r.id), name=r.name, content_capture=r.content_capture,
             external_transfer=r.external_transfer, revision=r.revision,
             created_at=r.created_at.isoformat(),
-        ) for r in rows
-    ]
+        ) for r in page
+    ], next_cursor=build_next_cursor(
+        rows, limit,
+        resource='foundation.projects', scope=scope, filters=filters,
+        sort_values=lambda r: [r.created_at.isoformat(), str(r.id)],
+    ))
 
 
 @router.post(
@@ -174,7 +201,7 @@ async def foundation_create_upload(
     await _set_context(db, user, project_id)
     created = await svc.create_upload(
         project_id, user.user_id, idemp, body.filename, body.media_type,
-        body.byte_size, body.expected_sha256, body.classification,
+        body.byte_size, body.sha256, body.classification,
     )
     return Upload(
         id=created['upload_id'], artifact_id=created['artifact_id'],
@@ -186,9 +213,10 @@ async def foundation_create_upload(
 @router.put('/uploads/{upload_id}/bytes', status_code=status.HTTP_200_OK)
 async def foundation_put_upload(
     upload_id: str = PathParam(...),
-    body: bytes = ...,
+    body: bytes = Body(..., media_type='application/octet-stream'),
     x_project_id: str | None = Header(None, alias='X-Project-Id'),
     user: UserContext = Depends(require_object_capability('analyst')),
+    idemp: str = Depends(verify_idempotency_key),
     db: AsyncSession = Depends(get_db_session),
     svc: ArtifactService = Depends(_artifact_service),
 ):
@@ -207,7 +235,10 @@ async def foundation_put_upload(
     return {'status': 'stored'}
 
 
-@router.post('/uploads/{upload_id}:finalize', status_code=status.HTTP_200_OK)
+@router.post(
+    '/uploads/{upload_id}:finalize', response_model=Artifact,
+    status_code=status.HTTP_200_OK,
+)
 async def foundation_finalize_upload(
     upload_id: str = PathParam(...),
     body: UploadFinalize = ...,
@@ -302,7 +333,10 @@ async def foundation_get_job(
     )
 
 
-@router.post('/jobs/{job_id}:cancel', status_code=status.HTTP_200_OK)
+@router.post(
+    '/jobs/{job_id}:cancel', response_model=Job,
+    status_code=status.HTTP_202_ACCEPTED,
+)
 async def foundation_cancel_job(
     job_id: str = PathParam(...),
     x_project_id: str | None = Header(None, alias='X-Project-Id'),

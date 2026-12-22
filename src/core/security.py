@@ -9,7 +9,8 @@ FORBIDDEN_METADATA_KEYS = {
 
 ALLOWED_METADATA_KEYS = {
     'operation_id', 'name', 'outcome', 'input_tokens', 'output_tokens',
-    'redacted', 'reason'
+    'content_artifact_id', 'redacted', 'reason',
+    'missing_sequence_start', 'missing_sequence_end'
 }
 
 
@@ -78,12 +79,19 @@ def redact_metadata(value: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def verify_token(token: str) -> Optional[UserContext]:
-    """Verify bearer token against cryptographic signature / OIDC claims.
-    Fail-closed: Returns None in production runtime unless an OIDC verifier
-    has been explicitly configured (test/dev only). Never accepts static test
-    bypass credentials. Synthetic identities are injected exclusively via test
-    dependency overrides.
+    """Verify a raw bearer token against OIDC signature and claims.
+
+    Fail-closed: returns None when no OIDC verifier is configured or validation
+    fails. Never accepts static test bypass credentials. The caller strips the
+    ``Bearer `` scheme before calling this function.
     """
     from src.core.oidc import verify_token_via_oidc  # lazy: avoids import cycle
 
     return verify_token_via_oidc(token)
+
+
+async def verify_token_async(token: str) -> Optional[UserContext]:
+    """Async OIDC verification for request handlers; takes a raw bearer token."""
+    from src.core.oidc import verify_token_via_oidc_async  # lazy: avoids import cycle
+
+    return await verify_token_via_oidc_async(token)
