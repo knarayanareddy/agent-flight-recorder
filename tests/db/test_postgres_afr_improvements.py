@@ -298,6 +298,17 @@ async def test_replay_suite_bundle_export_and_compute(pg, session):
     svc = FlightRecorderService(session, artifact_store=store)
     await _set_ctx(session)
     await _ingest_two_events(svc)
+    await _set_ctx(session)
+    event_page = await svc.list_events(str(RUN_ID), str(PROJECT_ID), limit=1)
+    assert [item['event_type'] for item in event_page['items']] == ['run.started']
+    assert event_page['next_cursor'] is not None
+    await _set_ctx(session)
+    event_next = await svc.list_events(
+        str(RUN_ID), str(PROJECT_ID), limit=1,
+        cursor=event_page['next_cursor'],
+    )
+    assert [item['event_type'] for item in event_next['items']] == ['run.finished']
+    assert event_next['next_cursor'] is None
 
     body = await _case_body(1, [artifact_id], 'suite case')
     body['checks'] = [
