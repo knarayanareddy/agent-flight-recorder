@@ -915,7 +915,10 @@ class FlightRecorderService:
                 })
         event_rows = list((await self.db.scalars(select(Event).where(
             Event.project_id == pid, Event.run_id == case.run_id,
-        ).order_by(Event.received_at.asc(), Event.id.asc()))).all())
+        ).order_by(
+            Event.received_at.asc(), Event.producer_id.asc(),
+            Event.producer_seq.asc(), Event.id.asc(),
+        ))).all())
         return {
             'schema_version': 'afr-case-bundle/1',
             'exported_at': datetime.now(timezone.utc).isoformat(),
@@ -1258,7 +1261,10 @@ class FlightRecorderService:
                     tool_results = recording.get('tool_results') or []
                     event_rows = list((await self.db.scalars(select(Event).where(
                         Event.project_id == replay.project_id, Event.run_id == case.run_id,
-                    ).order_by(Event.received_at.asc(), Event.id.asc()))).all())
+                    ).order_by(
+                        Event.received_at.asc(), Event.producer_id.asc(),
+                        Event.producer_seq.asc(), Event.id.asc(),
+                    ))).all())
                     events = [{
                         'event_type': row.event_type,
                         'payload': (row.envelope or {}).get('payload') or {},

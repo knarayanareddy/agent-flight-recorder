@@ -90,17 +90,15 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    - name: Install PostgreSQL client
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y postgresql-client
-
     - name: Verify Backup and Restore
       env:
         AFR_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/afr_test
         AFR_RESTORE_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/afr_restore
       run: |
-        bash scripts/backup_restore_check.sh
+        docker run --rm --network host \
+          -v "$PWD:/workspace:ro" -w /workspace \
+          -e AFR_TEST_DATABASE_URL -e AFR_RESTORE_DATABASE_URL \
+          postgres:16 bash scripts/backup_restore_check.sh
 
   web:
     runs-on: ubuntu-latest

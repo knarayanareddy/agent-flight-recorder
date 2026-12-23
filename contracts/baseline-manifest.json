@@ -312,6 +312,7 @@
     "contracts/examples/ReplaySuiteCreate.invalid.json": "ef0035feaff584eb5fc39b20450e8e1bde4d5940cf3528ffb0a9d90644c0740b",
     "database/migrations/003_case_versioning.sql": "41bed79e1a19b56a9d08faec7bbd098ccc798f64e1f00f16a6abd78340f93112",
     "scripts/backup_restore_check.sh": "d7a0b6efc070ebfd45ab17d7eba9e6fc81acdf1dd9a7ac40f7ea42424d7d5e68",
-    "scripts/check_contract_drift.py": "078ada8fa525763cd233ae0f9a8b9669b7afc2eaa6fc8503965eea4a9b6370c4"
+    "scripts/check_contract_drift.py": "078ada8fa525763cd233ae0f9a8b9669b7afc2eaa6fc8503965eea4a9b6370c4",
+    ".github/workflows/ci.yml": "0b92651194ef1d679ac2100035bb74ae204ee5d80e2acbb40bd941c113d6cc86"
   }
 }
