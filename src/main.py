@@ -1,4 +1,5 @@
 '''FastAPI Application Entrypoint for Agent Flight Recorder.'''
+import hashlib
 import logging
 import uuid
 from http import HTTPStatus
@@ -13,6 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 import asyncpg
 
 from src.core.config import settings
+from src.core.ratelimit import get_rate_limiter
 from src.api.foundation import router as foundation_router
 from src.api.afr import router as domain_router
 
@@ -66,6 +68,50 @@ async def request_id_middleware(request: Request, call_next):
     response = await call_next(request)
     response.headers['X-Request-ID'] = request_id
     return response
+
+
+def _rate_limit_key(request: Request) -> str:
+    '''Identify the caller without keeping the raw bearer token in memory.'''
+    parts = request.url.path.split('/')
+    project = ''
+    for index, part in enumerate(parts):
+        if part == 'projects' and index + 1 < len(parts):
+            project = parts[index + 1]
+            break
+    if not project:
+        project = request.headers.get('x-project-id', '')
+    authorization = request.headers.get('authorization', '')
+    if authorization:
+        identity = hashlib.sha256(authorization.encode('utf-8')).hexdigest()[:16]
+    else:
+        identity = request.client.host if request.client else 'unknown'
+    return f'{identity}:{project or "global"}'
+
+
+@app.middleware('http')
+async def rate_limit_middleware(request: Request, call_next):
+    limit = int(getattr(settings, 'RATE_LIMIT_REQUESTS_PER_MINUTE', 0) or 0)
+    if limit > 0 and request.url.path.startswith('/api/v1/'):
+        allowed, retry_after = get_rate_limiter(limit).allow(_rate_limit_key(request))
+        if not allowed:
+            request_id = getattr(request.state, 'request_id', None) or str(uuid.uuid4())
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content={
+                    'type': 'https://datatracker.ietf.org/doc/html/rfc7807',
+                    'title': 'Too Many Requests',
+                    'status': 429,
+                    'code': 'quota',
+                    'detail': 'request rate limit exceeded for this project',
+                    'request_id': request_id,
+                },
+                media_type='application/problem+json',
+                headers={
+                    'Retry-After': str(retry_after),
+                    'X-Request-ID': request_id,
+                },
+            )
+    return await call_next(request)
 
 
 def _problem(

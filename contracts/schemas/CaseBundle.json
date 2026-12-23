@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://baseline.invalid/schemas/CaseBundle.json",
+  "title": "CaseBundle",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "afr-case-bundle/1"
+    },
+    "exported_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "manifest_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "case": {
+      "$ref": "Case.json"
+    },
+    "recording": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "$ref": "Event.json"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "exported_at",
+    "manifest_sha256",
+    "case",
+    "recording",
+    "events"
+  ],
+  "additionalProperties": false
+}

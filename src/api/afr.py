@@ -19,8 +19,11 @@ from src.api.deps import (
 from src.core.database import get_db_session, set_rls_context
 from src.core.security import UserContext
 from src.services.afr import FlightRecorderService
+from src.services.artifact import FilesystemArtifactStore
 
 router = APIRouter()
+
+_artifact_store = FilesystemArtifactStore()
 
 
 class Event(BaseModel):
@@ -100,6 +103,31 @@ class Case(BaseModel):
     manifest_sha256: str
     definition: dict[str, Any]
     created_at: str
+    family_id: str | None = None
+    parent_case_id: str | None = None
+
+
+class ReplaySuiteCreate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    case_ids: list[str] = Field(default_factory=list, max_length=100)
+    maximum_seconds: int = Field(default=30, ge=1, le=300)
+
+
+class ReplayBatch(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    jobs: list['Job']
+    case_count: int = Field(ge=0)
+    request_id: str
+
+
+class CaseBundle(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    schema_version: str
+    exported_at: str
+    manifest_sha256: str
+    case: Case
+    recording: dict[str, Any] | None = None
+    events: list[Event] = Field(default_factory=list)
 
 
 class CasePage(BaseModel):
@@ -139,8 +167,11 @@ class ReplayResult(BaseModel):
     manifest_sha256: str
 
 
+ReplayBatch.model_rebuild()
+
+
 def _service(db: AsyncSession = Depends(get_db_session)) -> FlightRecorderService:
-    return FlightRecorderService(db)
+    return FlightRecorderService(db, artifact_store=_artifact_store)
 
 
 @router.post(
@@ -243,6 +274,43 @@ async def afr_list_cases(
     return await svc.list_cases(project_id, limit=limit, cursor=cursor)
 
 
+@router.post(
+    '/projects/{project_id}/afr/cases/{case_id}/versions',
+    response_model=Case,
+    status_code=status.HTTP_201_CREATED,
+)
+async def afr_revise_case(
+    project_id: str = PathParam(...),
+    case_id: str = PathParam(...),
+    body: CaseCreate = ...,
+    user: UserContext = Depends(require_project_capability('analyst')),
+    idemp: str = Depends(verify_idempotency_key),
+    svc: FlightRecorderService = Depends(_service),
+    db: AsyncSession = Depends(get_db_session),
+):
+    await set_rls_context(db, user.organization_id, project_id)
+    return await svc.revise_case(
+        project_id, case_id, user.user_id, idemp, body.model_dump(),
+    )
+
+
+@router.get('/afr/cases/{case_id}/bundle', response_model=CaseBundle)
+async def afr_export_case_bundle(
+    case_id: str = PathParam(...),
+    x_project_id: str | None = Header(None, alias='X-Project-Id'),
+    user: UserContext = Depends(require_object_capability('analyst')),
+    svc: FlightRecorderService = Depends(_service),
+    db: AsyncSession = Depends(get_db_session),
+):
+    if not x_project_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={'code': 'forbidden', 'message': 'project context required'},
+        )
+    await set_rls_context(db, user.organization_id, x_project_id)
+    return await svc.export_case_bundle(case_id, x_project_id)
+
+
 @router.get('/afr/cases/{case_id}', response_model=Case)
 async def afr_get_case(
     case_id: str = PathParam(...),
@@ -276,6 +344,25 @@ async def afr_create_replay(
     await set_rls_context(db, user.organization_id, project_id)
     job = await svc.create_replay(project_id, user.user_id, idemp, body.model_dump())
     return Job(**job)
+
+
+@router.post(
+    '/projects/{project_id}/afr/replays:suite',
+    response_model=ReplayBatch,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def afr_create_replay_suite(
+    project_id: str = PathParam(...),
+    body: ReplaySuiteCreate = ...,
+    user: UserContext = Depends(require_project_capability('operator')),
+    idemp: str = Depends(verify_idempotency_key),
+    svc: FlightRecorderService = Depends(_service),
+    db: AsyncSession = Depends(get_db_session),
+):
+    await set_rls_context(db, user.organization_id, project_id)
+    return await svc.create_replay_suite(
+        project_id, user.user_id, idemp, body.model_dump(),
+    )
 
 
 @router.get('/afr/replays/{replay_id}', response_model=ReplayResult)

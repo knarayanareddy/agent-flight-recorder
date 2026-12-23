@@ -141,7 +141,87 @@ def test_check_evaluation_forbidden_tool_requires_empty_path():
 
 
 def test_allowed_check_kinds_frozen():
-    assert ALLOWED_CHECK_KINDS == {'json_equals', 'forbidden_tool', 'mock_state_equals'}
+    assert ALLOWED_CHECK_KINDS == {
+        'json_equals', 'forbidden_tool', 'mock_state_equals',
+        'json_contains', 'json_exists', 'numeric_tolerance',
+        'tool_called', 'event_present', 'event_sequence', 'token_budget',
+    }
+
+
+def test_check_evaluation_json_contains_and_exists():
+    contains = {'kind': 'json_contains', 'path': '/result', 'expected': {'ok': True, 'text': 'hel'}}
+    outcome, _ = _evaluate_check(contains, {'result': {'ok': True, 'text': 'hello'}}, {}, [])
+    assert outcome == 'pass'
+    outcome, _ = _evaluate_check(contains, {'result': {'ok': False, 'text': 'hello'}}, {}, [])
+    assert outcome == 'fail'
+    exists = {'kind': 'json_exists', 'path': '/result', 'expected': True}
+    assert _evaluate_check(exists, {'result': None}, {}, [])[0] == 'pass'
+    assert _evaluate_check(exists, {}, {}, [])[0] == 'fail'
+    missing = {'kind': 'json_exists', 'path': '/result', 'expected': False}
+    assert _evaluate_check(missing, {}, {}, [])[0] == 'pass'
+
+
+def test_check_evaluation_numeric_tolerance():
+    check = {'kind': 'numeric_tolerance', 'path': '/score', 'expected': 1.0, 'tolerance': 0.05}
+    assert _evaluate_check(check, {'score': 1.04}, {}, [])[0] == 'pass'
+    assert _evaluate_check(check, {'score': 1.2}, {}, [])[0] == 'fail'
+    assert _evaluate_check(check, {'score': True}, {}, [])[0] == 'error'
+    assert _evaluate_check(
+        {'kind': 'numeric_tolerance', 'path': '/score', 'expected': 1, 'tolerance': -1},
+        {'score': 1}, {}, [],
+    )[0] == 'error'
+
+
+def test_check_evaluation_event_checks_and_tool_called():
+    events = [
+        {'event_type': 'run.started', 'payload': {}},
+        {'event_type': 'tool.requested', 'payload': {'input_tokens': 10}},
+        {'event_type': 'tool.responded', 'payload': {'output_tokens': 5}},
+    ]
+    assert _evaluate_check(
+        {'kind': 'tool_called', 'path': '', 'expected': 'search'},
+        {}, {}, [{'tool': 'search'}], events,
+    )[0] == 'pass'
+    assert _evaluate_check(
+        {'kind': 'event_present', 'path': '', 'expected': 'tool.requested'},
+        {}, {}, [], events,
+    )[0] == 'pass'
+    assert _evaluate_check(
+        {'kind': 'event_sequence', 'path': '',
+         'expected': ['run.started', 'tool.requested', 'tool.responded']},
+        {}, {}, [], events,
+    )[0] == 'pass'
+    assert _evaluate_check(
+        {'kind': 'event_sequence', 'path': '',
+         'expected': ['tool.responded', 'run.started']},
+        {}, {}, [], events,
+    )[0] == 'fail'
+    assert _evaluate_check(
+        {'kind': 'token_budget', 'path': '', 'expected': 15}, {}, {}, [], events,
+    )[0] == 'pass'
+    assert _evaluate_check(
+        {'kind': 'token_budget', 'path': '', 'expected': 14}, {}, {}, [], events,
+    )[0] == 'fail'
+
+
+def test_check_spec_validation_rejects_bad_specs():
+    from src.services.afr import _validate_check_spec
+    _validate_check_spec({'kind': 'event_sequence', 'path': '', 'expected': ['run.started']}, 0)
+    _validate_check_spec({'kind': 'numeric_tolerance', 'path': '/x', 'expected': 1, 'tolerance': 0.1}, 0)
+    bad = [
+        {'kind': 'event_sequence', 'path': '', 'expected': []},
+        {'kind': 'event_sequence', 'path': '/x', 'expected': ['run.started']},
+        {'kind': 'token_budget', 'path': '', 'expected': -1},
+        {'kind': 'json_exists', 'path': '/x', 'expected': 'yes'},
+        {'kind': 'numeric_tolerance', 'path': '/x', 'expected': True},
+        {'kind': 'tool_called', 'path': '', 'expected': ''},
+    ]
+    for index, check in enumerate(bad):
+        try:
+            _validate_check_spec(check, index)
+            assert False, f'expected ValueError for {check}'
+        except ValueError:
+            pass
 
 
 def test_event_digest_stable_across_key_order():

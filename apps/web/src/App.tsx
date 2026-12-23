@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useRef,
   useState,
   type CSSProperties,
   type FormEvent,
@@ -580,6 +581,11 @@ function CaseForm() {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<Problem | null>(null)
   const [created, setCreated] = useState<Case | null>(null)
+  const idempotencyKeyRef = useRef<string | null>(null)
+
+  const resetIdempotencyKey = () => {
+    idempotencyKeyRef.current = null
+  }
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
@@ -620,9 +626,12 @@ function CaseForm() {
         .map((s) => s.trim())
         .filter(Boolean),
     }
+    const key = idempotencyKeyRef.current ?? crypto.randomUUID()
+    idempotencyKeyRef.current = key
     setSubmitting(true)
     try {
-      const caze = await createCase(projectId.trim(), body)
+      const caze = await createCase(projectId.trim(), body, key)
+      idempotencyKeyRef.current = null
       setCreated(caze)
     } catch (err: unknown) {
       setError(toProblem(err))
@@ -657,7 +666,10 @@ function CaseForm() {
               placeholder="project UUID"
               required
               value={projectId}
-              onChange={(e) => setProjectId(e.target.value)}
+              onChange={(e) => {
+                resetIdempotencyKey()
+                setProjectId(e.target.value)
+              }}
             />
           </div>
           <div style={fieldRowStyle}>
@@ -670,7 +682,10 @@ function CaseForm() {
               placeholder="run UUID from /afr/runs"
               required
               value={runId}
-              onChange={(e) => setRunId(e.target.value)}
+              onChange={(e) => {
+                resetIdempotencyKey()
+                setRunId(e.target.value)
+              }}
             />
           </div>
           <div style={fieldRowStyle}>
@@ -684,7 +699,10 @@ function CaseForm() {
               min={1}
               required
               value={runRevision}
-              onChange={(e) => setRunRevision(e.target.value)}
+              onChange={(e) => {
+                resetIdempotencyKey()
+                setRunRevision(e.target.value)
+              }}
             />
           </div>
           <div style={fieldRowStyle}>
@@ -698,7 +716,10 @@ function CaseForm() {
               required
               maxLength={120}
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                resetIdempotencyKey()
+                setName(e.target.value)
+              }}
             />
           </div>
           <div style={fieldRowStyle}>
@@ -709,7 +730,10 @@ function CaseForm() {
               id="case-mode"
               style={inputStyle}
               value={mode}
-              onChange={(e) => setMode(e.target.value as CaseMode)}
+              onChange={(e) => {
+                resetIdempotencyKey()
+                setMode(e.target.value as CaseMode)
+              }}
             >
               <option value="recorded">recorded</option>
               <option value="visual">visual</option>
@@ -724,7 +748,10 @@ function CaseForm() {
               style={textareaStyle}
               required
               value={checksText}
-              onChange={(e) => setChecksText(e.target.value)}
+              onChange={(e) => {
+                resetIdempotencyKey()
+                setChecksText(e.target.value)
+              }}
             />
             {checksError && <span style={fieldErrorStyle}>{checksError}</span>}
           </div>
@@ -737,7 +764,10 @@ function CaseForm() {
               style={inputStyle}
               placeholder="artifact-1, artifact-2"
               value={fixtureText}
-              onChange={(e) => setFixtureText(e.target.value)}
+              onChange={(e) => {
+                resetIdempotencyKey()
+                setFixtureText(e.target.value)
+              }}
             />
           </div>
           <button style={buttonStyle} type="submit" disabled={submitting || !token}>

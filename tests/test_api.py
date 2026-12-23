@@ -8,6 +8,8 @@ and capability checks run before any database access and remain fully testable.
 import pytest
 from httpx import AsyncClient, ASGITransport
 from src.main import app
+from src.core.config import settings
+from src.core.ratelimit import reset_rate_limiters
 from src.core.security import verify_token
 
 TEST_PROJ = '00000000-0000-4000-8000-000000000001'
@@ -21,6 +23,26 @@ AUTH_VIEWER = {'Authorization': 'Bearer test-token-viewer'}
 AUTH_MULTI = {'Authorization': 'Bearer test-token-analyst-operator'}
 AUTH_INVALID = {'Authorization': 'Bearer nonsense'}
 IDEMP_HEADER = {'Idempotency-Key': '00000000-0000-4000-8000-000000000001'}
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_returns_problem_429_when_exceeded():
+    previous = settings.RATE_LIMIT_REQUESTS_PER_MINUTE
+    settings.RATE_LIMIT_REQUESTS_PER_MINUTE = 2
+    reset_rate_limiters()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as ac:
+            first = await ac.get('/api/v1/projects', headers=AUTH_VIEWER)
+            second = await ac.get('/api/v1/projects', headers=AUTH_VIEWER)
+            third = await ac.get('/api/v1/projects', headers=AUTH_VIEWER)
+            assert first.status_code == 503
+            assert second.status_code == 503
+            assert third.status_code == 429
+            assert third.json()['code'] == 'quota'
+            assert 'Retry-After' in third.headers
+    finally:
+        settings.RATE_LIMIT_REQUESTS_PER_MINUTE = previous
+        reset_rate_limiters()
 
 
 def test_production_verifier_rejects_test_tokens():

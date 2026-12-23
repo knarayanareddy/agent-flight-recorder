@@ -9,7 +9,14 @@
       "enum": [
         "json_equals",
         "forbidden_tool",
-        "mock_state_equals"
+        "mock_state_equals",
+        "json_contains",
+        "json_exists",
+        "numeric_tolerance",
+        "tool_called",
+        "event_present",
+        "event_sequence",
+        "token_budget"
       ]
     },
     "path": {
@@ -25,6 +32,10 @@
         "array",
         "null"
       ]
+    },
+    "tolerance": {
+      "type": "number",
+      "minimum": 0
     }
   },
   "required": [

@@ -1,0 +1,17 @@
+{
+  "jobs": [
+    {
+      "id": "00000000-0000-4000-8000-000000000011",
+      "project_id": "00000000-0000-4000-8000-000000000001",
+      "kind": "afr.replay",
+      "state": "queued",
+      "attempt": 0,
+      "revision": 1,
+      "created_at": "2026-12-23T10:00:00Z",
+      "result_id": null,
+      "error_code": null
+    }
+  ],
+  "case_count": 1,
+  "request_id": "00000000-0000-4000-8000-000000000012"
+}

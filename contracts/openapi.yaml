@@ -1,9 +1,8 @@
 openapi: 3.1.0
 info:
-  title: "Agent Flight Recorder + shared foundation \u2014 scoped contract view"
+  title: AFR Bounded Baseline API
   version: 0.2.0
-  description: Organizational view extracted unchanged from baseline v0.2; canonical
-    contracts/tests are in 05_Shared_Baseline. Browser auth/health is in auth-flow.yaml.
+  description: Normative bounded release (afr). Products are NOT implemented.
 servers:
 - url: /
 paths:
@@ -236,19 +235,17 @@ paths:
       - name: project_id
         in: path
         required: true
-        schema: &id002
-          type: string
-          format: uuid
+        schema: *id001
       - name: Idempotency-Key
         in: header
         required: true
-        schema: *id002
+        schema: *id001
       responses:
         '201':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id002
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -349,30 +346,29 @@ paths:
       - name: X-Project-ID
         in: header
         required: true
-        schema: &id003
-          type: string
-          format: uuid
+        schema: *id001
       - name: upload_id
         in: path
         required: true
-        schema: *id003
+        schema: *id001
       - name: Idempotency-Key
         in: header
         required: true
-        schema: *id003
+        schema: *id001
       responses:
         '200':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id003
+              schema: *id001
             ETag:
               schema:
                 type: string
           content:
-            application/json:
+            application/octet-stream:
               schema:
-                $ref: '#/components/schemas/Empty'
+                type: string
+                format: binary
         '400':
           description: See Problem.code and normative behavior matrix.
           content:
@@ -448,13 +444,6 @@ paths:
       x-required-role: analyst
       x-project-authorization: resolve parent resource on every call
       x-content-access: true
-      requestBody:
-        required: true
-        content:
-          application/octet-stream:
-            schema:
-              type: string
-              format: binary
   /api/v1/uploads/{upload_id}:finalize:
     post:
       operationId: foundation_finalize_upload
@@ -467,23 +456,21 @@ paths:
       - name: X-Project-ID
         in: header
         required: true
-        schema: &id004
-          type: string
-          format: uuid
+        schema: *id001
       - name: upload_id
         in: path
         required: true
-        schema: *id004
+        schema: *id001
       - name: Idempotency-Key
         in: header
         required: true
-        schema: *id004
+        schema: *id001
       responses:
         '200':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id004
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -584,19 +571,17 @@ paths:
       - name: X-Project-ID
         in: header
         required: true
-        schema: &id005
-          type: string
-          format: uuid
+        schema: *id001
       - name: artifact_id
         in: path
         required: true
-        schema: *id005
+        schema: *id001
       responses:
         '200':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id005
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -679,6 +664,114 @@ paths:
       x-required-role: analyst
       x-project-authorization: resolve parent resource on every call
       x-content-access: true
+    delete:
+      operationId: foundation_delete_artifact
+      tags:
+      - foundation
+      security:
+      - sessionCookie: []
+      - apiKey: []
+      parameters:
+      - name: X-Project-ID
+        in: header
+        required: true
+        schema: *id001
+      - name: artifact_id
+        in: path
+        required: true
+        schema: *id001
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: *id001
+      responses:
+        '200':
+          description: Successful operation. ETag on revisioned resources.
+          headers:
+            X-Request-ID:
+              schema: *id001
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '400':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '428':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      x-required-role: maintainer
+      x-project-authorization: resolve parent resource on every call
+      x-content-access: true
   /api/v1/artifacts/{artifact_id}/bytes:
     get:
       operationId: foundation_download_artifact
@@ -691,19 +784,17 @@ paths:
       - name: X-Project-ID
         in: header
         required: true
-        schema: &id006
-          type: string
-          format: uuid
+        schema: *id001
       - name: artifact_id
         in: path
         required: true
-        schema: *id006
+        schema: *id001
       responses:
         '200':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id006
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -799,19 +890,17 @@ paths:
       - name: X-Project-ID
         in: header
         required: true
-        schema: &id007
-          type: string
-          format: uuid
+        schema: *id001
       - name: job_id
         in: path
         required: true
-        schema: *id007
+        schema: *id001
       responses:
         '200':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id007
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -906,23 +995,21 @@ paths:
       - name: X-Project-ID
         in: header
         required: true
-        schema: &id008
-          type: string
-          format: uuid
+        schema: *id001
       - name: job_id
         in: path
         required: true
-        schema: *id008
+        schema: *id001
       - name: Idempotency-Key
         in: header
         required: true
-        schema: *id008
+        schema: *id001
       responses:
         '202':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id008
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -1023,19 +1110,17 @@ paths:
       - name: project_id
         in: path
         required: true
-        schema: &id009
-          type: string
-          format: uuid
+        schema: *id001
       - name: Idempotency-Key
         in: header
         required: true
-        schema: *id009
+        schema: *id001
       responses:
         '202':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id009
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -1136,9 +1221,7 @@ paths:
       - name: project_id
         in: path
         required: true
-        schema: &id010
-          type: string
-          format: uuid
+        schema: *id001
       - name: limit
         in: query
         schema:
@@ -1156,7 +1239,7 @@ paths:
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id010
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -1251,19 +1334,17 @@ paths:
       - name: X-Project-ID
         in: header
         required: true
-        schema: &id011
-          type: string
-          format: uuid
+        schema: *id001
       - name: run_id
         in: path
         required: true
-        schema: *id011
+        schema: *id001
       responses:
         '200':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id011
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -1358,13 +1439,11 @@ paths:
       - name: X-Project-ID
         in: header
         required: true
-        schema: &id012
-          type: string
-          format: uuid
+        schema: *id001
       - name: run_id
         in: path
         required: true
-        schema: *id012
+        schema: *id001
       - name: limit
         in: query
         schema:
@@ -1382,7 +1461,7 @@ paths:
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id012
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -1477,19 +1556,17 @@ paths:
       - name: project_id
         in: path
         required: true
-        schema: &id013
-          type: string
-          format: uuid
+        schema: *id001
       - name: Idempotency-Key
         in: header
         required: true
-        schema: *id013
+        schema: *id001
       responses:
         '201':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id013
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -1589,7 +1666,7 @@ paths:
       - name: project_id
         in: path
         required: true
-        schema: *id013
+        schema: *id001
       - name: limit
         in: query
         schema:
@@ -1607,7 +1684,7 @@ paths:
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id013
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -1702,19 +1779,17 @@ paths:
       - name: X-Project-ID
         in: header
         required: true
-        schema: &id014
-          type: string
-          format: uuid
+        schema: *id001
       - name: case_id
         in: path
         required: true
-        schema: *id014
+        schema: *id001
       responses:
         '200':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id014
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -1722,6 +1797,226 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Case'
+        '400':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '428':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      x-required-role: analyst
+      x-project-authorization: resolve parent resource on every call
+      x-content-access: true
+  /api/v1/projects/{project_id}/afr/cases/{case_id}/versions:
+    post:
+      operationId: afr_revise_case
+      tags:
+      - afr
+      security:
+      - sessionCookie: []
+      - apiKey: []
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema: *id001
+      - name: case_id
+        in: path
+        required: true
+        schema: *id001
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: *id001
+      responses:
+        '201':
+          description: Successful operation. ETag on revisioned resources.
+          headers:
+            X-Request-ID:
+              schema: *id001
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Case'
+        '400':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '428':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      x-required-role: analyst
+      x-project-authorization: resolve parent resource on every call
+      x-content-access: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaseCreate'
+  /api/v1/afr/cases/{case_id}/bundle:
+    get:
+      operationId: afr_export_case_bundle
+      tags:
+      - afr
+      security:
+      - sessionCookie: []
+      - apiKey: []
+      parameters:
+      - name: X-Project-ID
+        in: header
+        required: true
+        schema: *id001
+      - name: case_id
+        in: path
+        required: true
+        schema: *id001
+      responses:
+        '200':
+          description: Successful operation. ETag on revisioned resources.
+          headers:
+            X-Request-ID:
+              schema: *id001
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseBundle'
         '400':
           description: See Problem.code and normative behavior matrix.
           content:
@@ -1809,19 +2104,17 @@ paths:
       - name: project_id
         in: path
         required: true
-        schema: &id015
-          type: string
-          format: uuid
+        schema: *id001
       - name: Idempotency-Key
         in: header
         required: true
-        schema: *id015
+        schema: *id001
       responses:
         '202':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id015
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -1910,6 +2203,117 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ReplayCreate'
+  /api/v1/projects/{project_id}/afr/replays:suite:
+    post:
+      operationId: afr_create_replay_suite
+      tags:
+      - afr
+      security:
+      - sessionCookie: []
+      - apiKey: []
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema: *id001
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: *id001
+      responses:
+        '202':
+          description: Successful operation. ETag on revisioned resources.
+          headers:
+            X-Request-ID:
+              schema: *id001
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayBatch'
+        '400':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '428':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: See Problem.code and normative behavior matrix.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      x-required-role: operator
+      x-project-authorization: resolve parent resource on every call
+      x-content-access: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplaySuiteCreate'
   /api/v1/afr/replays/{replay_id}:
     get:
       operationId: afr_get_replay
@@ -1922,19 +2326,17 @@ paths:
       - name: X-Project-ID
         in: header
         required: true
-        schema: &id016
-          type: string
-          format: uuid
+        schema: *id001
       - name: replay_id
         in: path
         required: true
-        schema: *id016
+        schema: *id001
       responses:
         '200':
           description: Successful operation. ETag on revisioned resources.
           headers:
             X-Request-ID:
-              schema: *id016
+              schema: *id001
             ETag:
               schema:
                 type: string
@@ -2085,6 +2487,44 @@ components:
       type: object
       properties: {}
       required: []
+      additionalProperties: false
+    PageQuery:
+      type: object
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        cursor:
+          type: string
+          maxLength: 2048
+      required: []
+      additionalProperties: false
+    Actor:
+      type: object
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        organization_id:
+          type: string
+          format: uuid
+        roles:
+          type: array
+          items:
+            type: string
+            enum:
+            - viewer
+            - analyst
+            - operator
+            - maintainer
+            - admin
+          minItems: 1
+          uniqueItems: true
+      required:
+      - user_id
+      - organization_id
+      - roles
       additionalProperties: false
     ProjectCreate:
       type: object
@@ -2302,6 +2742,36 @@ components:
       - result_id
       - error_code
       additionalProperties: false
+    Deletion:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+          - requested
+          - revoked
+          - purging
+          - complete
+          - failed
+        revoked_at:
+          type: string
+          format: date-time
+        purge_deadline:
+          type: string
+          format: date-time
+        affected_artifacts:
+          type: integer
+          minimum: 0
+      required:
+      - id
+      - state
+      - revoked_at
+      - purge_deadline
+      - affected_artifacts
+      additionalProperties: false
     EventPayload:
       type: object
       properties:
@@ -2488,6 +2958,13 @@ components:
           - json_equals
           - forbidden_tool
           - mock_state_equals
+          - json_contains
+          - json_exists
+          - numeric_tolerance
+          - tool_called
+          - event_present
+          - event_sequence
+          - token_budget
         path:
           type: string
           maxLength: 200
@@ -2499,6 +2976,9 @@ components:
           - object
           - array
           - 'null'
+        tolerance:
+          type: number
+          minimum: 0
       required:
       - kind
       - path
@@ -2564,6 +3044,14 @@ components:
         created_at:
           type: string
           format: date-time
+        family_id:
+          type: string
+          format: uuid
+        parent_case_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
       required:
       - id
       - project_id
@@ -2652,6 +3140,975 @@ components:
       - checks
       - manifest_sha256
       additionalProperties: false
+    ReplaySuiteCreate:
+      type: object
+      properties:
+        case_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 100
+        maximum_seconds:
+          type: integer
+          minimum: 1
+          maximum: 300
+      required: []
+      additionalProperties: false
+    ReplayBatch:
+      type: object
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/Job'
+        case_count:
+          type: integer
+          minimum: 0
+        request_id:
+          type: string
+          format: uuid
+      required:
+      - jobs
+      - case_count
+      - request_id
+      additionalProperties: false
+    CaseBundle:
+      type: object
+      properties:
+        schema_version:
+          const: afr-case-bundle/1
+        exported_at:
+          type: string
+          format: date-time
+        manifest_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        case:
+          $ref: '#/components/schemas/Case'
+        recording:
+          type:
+          - object
+          - 'null'
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/Event'
+      required:
+      - schema_version
+      - exported_at
+      - manifest_sha256
+      - case
+      - recording
+      - events
+      additionalProperties: false
+    PackageCreate:
+      type: object
+      properties:
+        artifact_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        source_commit:
+          type: string
+          pattern: ^[a-f0-9]{40}$
+        license_expression:
+          type: string
+          maxLength: 200
+      required:
+      - artifact_id
+      - name
+      additionalProperties: false
+    Package:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        artifact_id:
+          type: string
+          format: uuid
+        sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        state:
+          type: string
+          enum:
+          - quarantined
+          - inspected
+          - approved
+          - rejected
+        execution_profile:
+          const: fixture_only
+        revision:
+          type: integer
+          minimum: 1
+      required:
+      - id
+      - project_id
+      - artifact_id
+      - sha256
+      - state
+      - execution_profile
+      - revision
+      additionalProperties: false
+    PackageReview:
+      type: object
+      properties:
+        decision:
+          type: string
+          enum:
+          - approved
+          - rejected
+        package_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 1000
+      required:
+      - decision
+      - package_sha256
+      - reason
+      additionalProperties: false
+    Task:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 100
+        category:
+          type: string
+          maxLength: 100
+        input_artifact_id:
+          type: string
+          format: uuid
+        split:
+          type: string
+          enum:
+          - development
+          - validation
+          - holdout
+        scorer_id:
+          type: string
+          minLength: 1
+          maxLength: 100
+      required:
+      - id
+      - category
+      - input_artifact_id
+      - split
+      - scorer_id
+      additionalProperties: false
+    SuiteCreate:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+          minItems: 1
+          maxItems: 1000
+        rights_manifest_artifact_id:
+          type: string
+          format: uuid
+      required:
+      - name
+      - tasks
+      - rights_manifest_artifact_id
+      additionalProperties: false
+    Suite:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        version:
+          type: integer
+          minimum: 1
+        task_count:
+          type: integer
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - project_id
+      - sha256
+      - version
+      - task_count
+      - created_at
+      additionalProperties: false
+    PlanCreate:
+      type: object
+      properties:
+        package_id:
+          type: string
+          format: uuid
+        package_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        suite_id:
+          type: string
+          format: uuid
+        suite_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        harness:
+          const: fixture/1
+        model:
+          const: recorded/1
+        repetitions:
+          type: integer
+          minimum: 1
+          maximum: 20
+        seed:
+          type: integer
+          minimum: 0
+        bootstrap_iterations:
+          type: integer
+          minimum: 100
+          maximum: 10000
+        practical_margin:
+          type: number
+          minimum: 0
+          maximum: 1
+        primary_metric:
+          const: task_mean_success_delta
+        missing_rule:
+          const: report_bounds_no_silent_drop
+        mode:
+          const: fixture_only
+      required:
+      - package_id
+      - package_sha256
+      - suite_id
+      - suite_sha256
+      - harness
+      - model
+      - repetitions
+      - seed
+      - bootstrap_iterations
+      - practical_margin
+      - primary_metric
+      - missing_rule
+      - mode
+      additionalProperties: false
+    Plan:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        state:
+          type: string
+          enum:
+          - draft
+          - preregistered
+        revision:
+          type: integer
+          minimum: 1
+        definition:
+          $ref: '#/components/schemas/PlanCreate'
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - project_id
+      - sha256
+      - state
+      - revision
+      - definition
+      - created_at
+      additionalProperties: false
+    Trial:
+      type: object
+      properties:
+        task_id:
+          type: string
+        repeat:
+          type: integer
+          minimum: 0
+        arm:
+          type: string
+          enum:
+          - baseline
+          - treatment
+        outcome:
+          type: string
+          enum:
+          - pass
+          - fail
+          - infra_error
+          - policy_block
+          - activation_failed
+          - cancelled
+        cost:
+          anyOf:
+          - type: string
+            pattern: ^-?(0|[1-9][0-9]*)(\.[0-9]+)?$
+          - type: 'null'
+        currency:
+          const: EUR
+        attempt:
+          type: integer
+          minimum: 1
+        trace_artifact_id:
+          type: string
+          format: uuid
+      required:
+      - task_id
+      - repeat
+      - arm
+      - outcome
+      - cost
+      - currency
+      - attempt
+      additionalProperties: false
+    ExperimentCreate:
+      type: object
+      properties:
+        plan_id:
+          type: string
+          format: uuid
+        plan_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+      required:
+      - plan_id
+      - plan_sha256
+      additionalProperties: false
+    Experiment:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        plan_id:
+          type: string
+          format: uuid
+        plan_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        state:
+          type: string
+          enum:
+          - queued
+          - running
+          - completed
+          - stopped
+          - failed
+        job_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - project_id
+      - plan_id
+      - plan_sha256
+      - state
+      - job_id
+      - created_at
+      additionalProperties: false
+    Analysis:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        experiment_id:
+          type: string
+          format: uuid
+        analysis_version:
+          const: paired-task-bootstrap/1
+        input_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        status:
+          type: string
+          enum:
+          - valid
+          - partial
+          - insufficient
+        n_tasks:
+          type: integer
+          minimum: 0
+        n_complete_tasks:
+          type: integer
+          minimum: 0
+        delta:
+          type:
+          - number
+          - 'null'
+          minimum: -1
+          maximum: 1
+        ci_low:
+          type:
+          - number
+          - 'null'
+          minimum: -1
+          maximum: 1
+        ci_high:
+          type:
+          - number
+          - 'null'
+          minimum: -1
+          maximum: 1
+        bound_low:
+          type:
+          - number
+          - 'null'
+          minimum: -1
+          maximum: 1
+        bound_high:
+          type:
+          - number
+          - 'null'
+          minimum: -1
+          maximum: 1
+        interpretation:
+          const: descriptive_no_certification
+        missing_trials:
+          type: integer
+          minimum: 0
+      required:
+      - id
+      - experiment_id
+      - analysis_version
+      - input_sha256
+      - status
+      - n_tasks
+      - n_complete_tasks
+      - delta
+      - ci_low
+      - ci_high
+      - bound_low
+      - bound_high
+      - interpretation
+      - missing_trials
+      additionalProperties: false
+    DocumentCreate:
+      type: object
+      properties:
+        artifact_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+      required:
+      - artifact_id
+      - title
+      additionalProperties: false
+    Document:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 1
+        source_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        source_artifact_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        state:
+          type: string
+          enum:
+          - quarantined
+          - accepted
+          - parsing
+          - parsed
+          - partial
+          - failed
+          - deleting
+        page_count:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+          maximum: 100
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - project_id
+      - version
+      - source_sha256
+      - source_artifact_id
+      - title
+      - state
+      - page_count
+      - created_at
+      additionalProperties: false
+    ParseCreate:
+      type: object
+      properties:
+        profile:
+          type: string
+          enum:
+          - fixture/1
+          - docling_local/1
+        source_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+      required:
+      - profile
+      - source_sha256
+      additionalProperties: false
+    Parse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        document_id:
+          type: string
+          format: uuid
+        source_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        profile:
+          type: string
+          enum:
+          - fixture/1
+          - docling_local/1
+        profile_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        state:
+          type: string
+          enum:
+          - queued
+          - running
+          - parsed
+          - partial
+          - failed
+        job_id:
+          type: string
+          format: uuid
+        page_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - document_id
+      - source_sha256
+      - profile
+      - profile_sha256
+      - state
+      - job_id
+      - page_count
+      - created_at
+      additionalProperties: false
+    Region:
+      type: object
+      properties:
+        page_ordinal:
+          type: integer
+          minimum: 1
+        page_label:
+          type: string
+          maxLength: 50
+        x0:
+          type: number
+          minimum: 0
+          maximum: 1
+        y0:
+          type: number
+          minimum: 0
+          maximum: 1
+        x1:
+          type: number
+          minimum: 0
+          maximum: 1
+        y1:
+          type: number
+          minimum: 0
+          maximum: 1
+      required:
+      - page_ordinal
+      - x0
+      - y0
+      - x1
+      - y1
+      additionalProperties: false
+    Evidence:
+      type: object
+      properties:
+        document_id:
+          type: string
+          format: uuid
+        source_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        parse_id:
+          type: string
+          format: uuid
+        element_id:
+          type: string
+          minLength: 1
+          maxLength: 100
+        region:
+          $ref: '#/components/schemas/Region'
+        quote:
+          type: string
+          maxLength: 10000
+        method:
+          type: string
+          enum:
+          - digital_text
+          - ocr_text
+          - manual_image
+        support:
+          type: string
+          enum:
+          - supported_exact
+          - supported_normalized
+          - ambiguous
+          - unsupported
+          - source_unavailable
+      required:
+      - document_id
+      - source_sha256
+      - parse_id
+      - element_id
+      - region
+      - quote
+      - method
+      - support
+      additionalProperties: false
+    Field:
+      type: object
+      properties:
+        key:
+          type: string
+          enum:
+          - entity
+          - period_end
+          - currency
+          - scale
+          - revenue_current
+          - revenue_prior
+          - assets_current
+          - assets_prior
+        raw:
+          type:
+          - string
+          - 'null'
+        value:
+          type:
+          - string
+          - 'null'
+        currency:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Z]{3}$
+        scale:
+          enum:
+          - '1'
+          - '1000'
+          - '1000000'
+          - null
+        period_end:
+          type:
+          - string
+          - 'null'
+          format: date
+        missing_reason:
+          enum:
+          - not_present
+          - unreadable
+          - ambiguous
+          - unsupported
+          - parse_failed
+          - null
+        evidence:
+          type: array
+          items:
+            $ref: '#/components/schemas/Evidence'
+          maxItems: 20
+        review_state:
+          type: string
+          enum:
+          - unreviewed
+          - accepted
+          - corrected
+          - rejected
+          - needs_review
+        risk_flags:
+          type: array
+          items:
+            type: string
+            enum:
+            - unit_ambiguous
+            - period_ambiguous
+            - support_mismatch
+            - arithmetic_discrepancy
+            - wrong_row
+            - parse_warning
+          uniqueItems: true
+      required:
+      - key
+      - raw
+      - value
+      - currency
+      - scale
+      - period_end
+      - missing_reason
+      - evidence
+      - review_state
+      - risk_flags
+      additionalProperties: false
+    ExtractionCreate:
+      type: object
+      properties:
+        schema_version:
+          const: annual-report-8/1
+        method:
+          type: string
+          enum:
+          - fixture
+          - deterministic
+        parse_id:
+          type: string
+          format: uuid
+      required:
+      - schema_version
+      - method
+      - parse_id
+      additionalProperties: false
+    Extraction:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        parse_id:
+          type: string
+          format: uuid
+        schema_version:
+          const: annual-report-8/1
+        revision:
+          type: integer
+          minimum: 1
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/Field'
+          minItems: 8
+          maxItems: 8
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - project_id
+      - parse_id
+      - schema_version
+      - revision
+      - fields
+      - created_at
+      additionalProperties: false
+    ReviewPatch:
+      type: object
+      properties:
+        key:
+          type: string
+        action:
+          type: string
+          enum:
+          - accept
+          - correct
+          - reject
+        value:
+          type:
+          - string
+          - 'null'
+        currency:
+          type:
+          - string
+          - 'null'
+        scale:
+          type:
+          - string
+          - 'null'
+        period_end:
+          type:
+          - string
+          - 'null'
+        evidence:
+          type: array
+          items:
+            $ref: '#/components/schemas/Evidence'
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 1000
+      required:
+      - key
+      - action
+      - reason
+      additionalProperties: false
+    ReviewCreate:
+      type: object
+      properties:
+        base_revision:
+          type: integer
+          minimum: 1
+        patches:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReviewPatch'
+          minItems: 1
+          maxItems: 8
+      required:
+      - base_revision
+      - patches
+      additionalProperties: false
+    Review:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        extraction_id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          minimum: 1
+        base_revision:
+          type: integer
+          minimum: 1
+        actor_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        patches:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReviewPatch'
+      required:
+      - id
+      - extraction_id
+      - revision
+      - base_revision
+      - actor_id
+      - created_at
+      - patches
+      additionalProperties: false
+    ExportCreate:
+      type: object
+      properties:
+        review_revision:
+          type: integer
+          minimum: 1
+        format:
+          type: string
+          enum:
+          - json
+          - csv
+        allow_incomplete:
+          type: boolean
+      required:
+      - review_revision
+      - format
+      - allow_incomplete
+      additionalProperties: false
+    Export:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        extraction_id:
+          type: string
+          format: uuid
+        review_revision:
+          type: integer
+          minimum: 1
+        artifact_id:
+          type: string
+          format: uuid
+        manifest_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        incomplete:
+          type: boolean
+        warnings:
+          type: array
+          items:
+            type: string
+            maxLength: 500
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - project_id
+      - extraction_id
+      - review_revision
+      - artifact_id
+      - manifest_sha256
+      - incomplete
+      - warnings
+      - created_at
+      additionalProperties: false
     ProjectPage:
       type: object
       properties:
@@ -2659,6 +4116,22 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Project'
+          maxItems: 100
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - next_cursor
+      additionalProperties: false
+    ArtifactPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Artifact'
           maxItems: 100
         next_cursor:
           type:
@@ -2707,6 +4180,166 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Case'
+          maxItems: 100
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - next_cursor
+      additionalProperties: false
+    PackagePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Package'
+          maxItems: 100
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - next_cursor
+      additionalProperties: false
+    SuitePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Suite'
+          maxItems: 100
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - next_cursor
+      additionalProperties: false
+    PlanPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Plan'
+          maxItems: 100
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - next_cursor
+      additionalProperties: false
+    ExperimentPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Experiment'
+          maxItems: 100
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - next_cursor
+      additionalProperties: false
+    TrialPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Trial'
+          maxItems: 100
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - next_cursor
+      additionalProperties: false
+    DocumentPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Document'
+          maxItems: 100
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - next_cursor
+      additionalProperties: false
+    ParsePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Parse'
+          maxItems: 100
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - next_cursor
+      additionalProperties: false
+    ExtractionPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Extraction'
+          maxItems: 100
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - next_cursor
+      additionalProperties: false
+    ReviewPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Review'
+          maxItems: 100
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - next_cursor
+      additionalProperties: false
+    ExportPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Export'
           maxItems: 100
         next_cursor:
           type:

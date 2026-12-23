@@ -225,8 +225,8 @@ async def _insert_queued_replay_stack(
     }
     await conn.execute(
         """INSERT INTO afr.cases
-           (id, project_id, run_id, version, run_revision, manifest_sha256, definition)
-           VALUES ($1,$2,$3,1,1,$4,$5::jsonb)""",
+           (id, project_id, run_id, version, run_revision, manifest_sha256, definition, family_id)
+           VALUES ($1,$2,$3,1,1,$4,$5::jsonb,$1)""",
         case_id, project_id, run_id, '0' * 64, json.dumps(definition),
     )
     await conn.execute(
@@ -256,6 +256,7 @@ async def _insert_queued_replay_stack(
 async def test_worker_claims_queued_job_and_leases(pg, session):
     await _apply(pg, '001_baseline.sql')
     await _apply(pg, '002_roles.sql')
+    await _apply(pg, '003_case_versioning.sql')
     project_id = await _setup_project(pg)
     _run_id, _case_id, replay_id, job_id = await _insert_queued_replay_stack(
         pg, project_id, uuid.uuid4()
@@ -292,6 +293,7 @@ async def test_worker_claims_queued_job_and_leases(pg, session):
 async def test_worker_fenced_completion_rejects_stale_fence(pg, session):
     await _apply(pg, '001_baseline.sql')
     await _apply(pg, '002_roles.sql')
+    await _apply(pg, '003_case_versioning.sql')
     project_id = await _setup_project(pg)
     artifact_id = uuid.uuid4()
     await _insert_artifact(
@@ -353,6 +355,7 @@ async def test_worker_fenced_completion_rejects_stale_fence(pg, session):
 async def test_worker_cancelled_job_stays_terminal(pg, session):
     await _apply(pg, '001_baseline.sql')
     await _apply(pg, '002_roles.sql')
+    await _apply(pg, '003_case_versioning.sql')
     project_id = await _setup_project(pg)
     _run_id, _case_id, replay_id, job_id = await _insert_queued_replay_stack(
         pg, project_id, uuid.uuid4()
@@ -393,6 +396,7 @@ async def test_worker_cancelled_job_stays_terminal(pg, session):
 async def test_worker_end_to_end_replay_with_artifact(pg, session):
     await _apply(pg, '001_baseline.sql')
     await _apply(pg, '002_roles.sql')
+    await _apply(pg, '003_case_versioning.sql')
     project_id = await _setup_project(pg)
     artifact_id = uuid.uuid4()
 

@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     # Storage
     ARTIFACT_STORAGE_PATH: str = "/tmp/artifacts"
 
+    # Per-project quotas and request rate limit (0 disables a limit)
+    EVENT_DAILY_QUOTA: int = 100000
+    REPLAY_DAILY_QUOTA: int = 1000
+    PROJECT_DAILY_ARTIFACT_BYTES_QUOTA: int = 2 * 1024 * 1024 * 1024
+    RATE_LIMIT_REQUESTS_PER_MINUTE: int = 600
+
     model_config = SettingsConfigDict(env_file=".env", case_sensitive=True, extra="ignore")
 
     @model_validator(mode="after")
