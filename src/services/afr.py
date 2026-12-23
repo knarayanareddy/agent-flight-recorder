@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.paging import (
     build_next_cursor,
     decode_cursor,
+    invalid_cursor,
     parse_cursor_datetime,
     parse_cursor_uuid,
 )
@@ -631,16 +632,39 @@ class FlightRecorderService:
         q = select(Event).where(Event.project_id == pid, Event.run_id == rid)
         if cursor:
             sort_values = decode_cursor(
-                cursor, 'afr.events', str(pid), filters, sort_length=2,
+                cursor, 'afr.events', str(pid), filters, sort_length=4,
             )
             received_at = parse_cursor_datetime(sort_values[0])
-            last_id = parse_cursor_uuid(sort_values[1])
+            producer_id = sort_values[1]
+            try:
+                producer_seq = int(sort_values[2])
+            except (TypeError, ValueError):
+                raise invalid_cursor() from None
+            if not producer_id or producer_seq < 0:
+                raise invalid_cursor()
+            last_id = parse_cursor_uuid(sort_values[3])
             q = q.where(or_(
                 Event.received_at > received_at,
-                and_(Event.received_at == received_at, Event.id > last_id),
+                and_(
+                    Event.received_at == received_at,
+                    Event.producer_id > producer_id,
+                ),
+                and_(
+                    Event.received_at == received_at,
+                    Event.producer_id == producer_id,
+                    Event.producer_seq > producer_seq,
+                ),
+                and_(
+                    Event.received_at == received_at,
+                    Event.producer_id == producer_id,
+                    Event.producer_seq == producer_seq,
+                    Event.id > last_id,
+                ),
             ))
-        q = (q.order_by(Event.received_at.asc(), Event.id.asc())
-             .limit(page_limit + 1))
+        q = (q.order_by(
+            Event.received_at.asc(), Event.producer_id.asc(),
+            Event.producer_seq.asc(), Event.id.asc(),
+        ).limit(page_limit + 1))
         events = list((await self.db.scalars(q)).all())
         page = events[:page_limit]
         return {
@@ -648,7 +672,10 @@ class FlightRecorderService:
             'next_cursor': build_next_cursor(
                 events, page_limit,
                 resource='afr.events', scope=str(pid), filters=filters,
-                sort_values=lambda e: [e.received_at.isoformat(), str(e.id)],
+                sort_values=lambda e: [
+                    e.received_at.isoformat(), e.producer_id,
+                    str(e.producer_seq), str(e.id),
+                ],
             ),
         }
 

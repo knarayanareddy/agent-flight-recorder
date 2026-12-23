@@ -96,10 +96,13 @@ def _run(run_id: uuid.UUID, created_at: datetime, project_id=PROJECT_A) -> Run:
     )
 
 
-def _event(event_id: uuid.UUID, received_at: datetime) -> Event:
+def _event(
+    event_id: uuid.UUID, received_at: datetime, *,
+    producer_id: str = 'producer-1', producer_seq: int = 0,
+) -> Event:
     return Event(
         id=event_id, project_id=PROJECT_A, run_id=RUN_ID,
-        producer_id='producer-1', producer_seq=0, event_type='run.started',
+        producer_id=producer_id, producer_seq=producer_seq, event_type='run.started',
         observed_at=received_at, received_at=received_at,
         payload_sha256='a' * 64,
         envelope={
@@ -190,11 +193,17 @@ async def test_list_runs_rejects_malformed_cursor_and_wrong_project():
 async def test_list_events_paginates_and_filters_by_run():
     t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
     run = _run(RUN_ID, t0)
-    e1 = _event(uuid.UUID('00000000-0000-4000-8000-000000000041'), t0)
-    e2 = _event(uuid.UUID('00000000-0000-4000-8000-000000000042'), t0)
+    e1 = _event(
+        uuid.UUID('00000000-0000-4000-8000-000000000041'), t0,
+        producer_seq=0,
+    )
+    e2 = _event(
+        uuid.UUID('00000000-0000-4000-8000-000000000042'), t0,
+        producer_seq=1,
+    )
     e3 = _event(
         uuid.UUID('00000000-0000-4000-8000-000000000043'),
-        t0 + timedelta(seconds=1),
+        t0 + timedelta(seconds=1), producer_seq=2,
     )
 
     fake = FakeSession(scalar_results=[run], rows_pages=[[e1, e2, e3]])
@@ -205,12 +214,18 @@ async def test_list_events_paginates_and_filters_by_run():
     assert page['next_cursor'] is not None
     assert decode_cursor(
         page['next_cursor'], 'afr.events', str(PROJECT_A),
-        {'run_id': str(RUN_ID)}, sort_length=2,
-    ) == [e2.received_at.isoformat(), str(e2.id)]
+        {'run_id': str(RUN_ID)}, sort_length=4,
+    ) == [
+        e2.received_at.isoformat(), e2.producer_id,
+        str(e2.producer_seq), str(e2.id),
+    ]
 
     list_query = fake.statements[1]
     list_sql = _sql(list_query)
-    assert 'ORDER BY afr.events.received_at ASC, afr.events.id ASC' in list_sql
+    assert (
+        'ORDER BY afr.events.received_at ASC, afr.events.producer_id ASC, '
+        'afr.events.producer_seq ASC, afr.events.id ASC'
+    ) in list_sql
     assert 'afr.events.run_id =' in list_sql
     assert 'afr.events.project_id =' in list_sql
     assert 3 in list_query.compile().params.values()
@@ -223,8 +238,25 @@ async def test_list_events_paginates_and_filters_by_run():
     assert next_page['next_cursor'] is None
     next_sql = _sql(fake_next.statements[1])
     assert 'afr.events.received_at >' in next_sql
+    assert 'afr.events.producer_id >' in next_sql
+    assert 'afr.events.producer_seq >' in next_sql
     assert 'afr.events.id >' in next_sql
-    assert 'ORDER BY afr.events.received_at ASC, afr.events.id ASC' in next_sql
+    assert (
+        'ORDER BY afr.events.received_at ASC, afr.events.producer_id ASC, '
+        'afr.events.producer_seq ASC, afr.events.id ASC'
+    ) in next_sql
+
+    bad_seq_cursor = encode_cursor(
+        'afr.events', str(PROJECT_A), {'run_id': str(RUN_ID)},
+        [t0.isoformat(), 'producer-1', 'not-an-int', str(e2.id)],
+    )
+    fake_bad = FakeSession(scalar_results=[run])
+    with pytest.raises(HTTPException) as excinfo:
+        await FlightRecorderService(fake_bad).list_events(
+            str(RUN_ID), str(PROJECT_A), limit=2, cursor=bad_seq_cursor,
+        )
+    assert excinfo.value.status_code == 400
+    assert len(fake_bad.statements) == 1
 
     other_run = _run(OTHER_RUN_ID, t0)
     fake_other = FakeSession(scalar_results=[other_run])
