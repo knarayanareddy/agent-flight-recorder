@@ -76,6 +76,8 @@ class Case(Base):
     manifest_sha256 = Column(Text, nullable=False)
     definition = Column(JSONB, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    family_id = Column(UUID(as_uuid=True), nullable=False)
+    parent_case_id = Column(UUID(as_uuid=True))
 
 
 class Replay(Base):

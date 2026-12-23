@@ -128,6 +128,7 @@ async def _set_session_context(conn, *, organization_id=None, project_id=None):
 async def test_migrations_apply_on_real_postgres(db):
     await _apply(db, '001_baseline.sql')
     await _apply(db, '002_roles.sql')
+    await _apply(db, '003_case_versioning.sql')
     tables = await db.fetch("""
         SELECT table_schema, table_name FROM information_schema.tables
         WHERE table_schema IN ('core','afr') ORDER BY 1, 2
@@ -145,6 +146,7 @@ async def test_migrations_apply_on_real_postgres(db):
 async def test_cross_project_composite_fk_rejected(db):
     await _apply(db, '001_baseline.sql')
     await _apply(db, '002_roles.sql')
+    await _apply(db, '003_case_versioning.sql')
     await _set_session_context(
         db, organization_id='00000000-0000-4000-8000-000000000001',
     )
@@ -232,6 +234,7 @@ async def test_append_only_triggers_deny_update(db):
 async def test_rls_project_scope_filters_rows(db):
     await _apply(db, '001_baseline.sql')
     await _apply(db, '002_roles.sql')
+    await _apply(db, '003_case_versioning.sql')
     org_id = '00000000-0000-4000-8000-000000000001'
     project_a = '00000000-0000-4000-8000-000000000100'
     project_b = '00000000-0000-4000-8000-000000000200'

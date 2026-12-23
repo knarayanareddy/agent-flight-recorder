@@ -307,6 +307,25 @@ async def foundation_download_artifact(
     )
 
 
+@router.delete('/artifacts/{artifact_id}', response_model=Artifact)
+async def foundation_delete_artifact(
+    artifact_id: str = PathParam(...),
+    x_project_id: str | None = Header(None, alias='X-Project-Id'),
+    user: UserContext = Depends(require_object_capability('maintainer')),
+    idemp: str = Depends(verify_idempotency_key),
+    db: AsyncSession = Depends(get_db_session),
+    svc: ArtifactService = Depends(_artifact_service),
+):
+    if not x_project_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={'code': 'forbidden', 'message': 'project context required'},
+        )
+    await _set_context(db, user, x_project_id)
+    result = await svc.delete_artifact(x_project_id, user.user_id, idemp, artifact_id)
+    return Artifact(**result)
+
+
 @router.get('/jobs/{job_id}', response_model=Job)
 async def foundation_get_job(
     job_id: str = PathParam(...),

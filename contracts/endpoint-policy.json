@@ -150,6 +150,36 @@
     "success": 200
   },
   {
+    "operation": "afr_list_cases",
+    "method": "GET",
+    "path": "/api/v1/projects/{project_id}/afr/cases",
+    "role": "analyst",
+    "if_match": false,
+    "request": null,
+    "response": "CasePage",
+    "success": 200
+  },
+  {
+    "operation": "afr_revise_case",
+    "method": "POST",
+    "path": "/api/v1/projects/{project_id}/afr/cases/{case_id}/versions",
+    "role": "analyst",
+    "if_match": false,
+    "request": "CaseCreate",
+    "response": "Case",
+    "success": 201
+  },
+  {
+    "operation": "afr_export_case_bundle",
+    "method": "GET",
+    "path": "/api/v1/afr/cases/{case_id}/bundle",
+    "role": "analyst",
+    "if_match": false,
+    "request": null,
+    "response": "CaseBundle",
+    "success": 200
+  },
+  {
     "operation": "afr_create_replay",
     "method": "POST",
     "path": "/api/v1/projects/{project_id}/afr/replays",
@@ -157,6 +187,16 @@
     "if_match": false,
     "request": "ReplayCreate",
     "response": "Job",
+    "success": 202
+  },
+  {
+    "operation": "afr_create_replay_suite",
+    "method": "POST",
+    "path": "/api/v1/projects/{project_id}/afr/replays:suite",
+    "role": "operator",
+    "if_match": false,
+    "request": "ReplaySuiteCreate",
+    "response": "ReplayBatch",
     "success": 202
   },
   {
@@ -170,13 +210,13 @@
     "success": 200
   },
   {
-    "operation": "afr_list_cases",
-    "method": "GET",
-    "path": "/api/v1/projects/{project_id}/afr/cases",
-    "role": "analyst",
+    "operation": "foundation_delete_artifact",
+    "method": "DELETE",
+    "path": "/api/v1/artifacts/{artifact_id}",
+    "role": "maintainer",
     "if_match": false,
     "request": null,
-    "response": "CasePage",
+    "response": "Artifact",
     "success": 200
   }
 ]

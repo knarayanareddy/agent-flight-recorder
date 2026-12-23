@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.database import AsyncSessionLocal
 from src.models.foundation import Job
 from src.services.afr import FlightRecorderService
-from src.services.artifact import FilesystemArtifactStore
+from src.services.artifact import ArtifactService, FilesystemArtifactStore
 
 logger = logging.getLogger('afr.worker')
 
@@ -196,6 +196,18 @@ class ReplayWorker:
             await db.commit()
             return terminal_state
 
+    async def sweep_expired_uploads(self, project_id: str) -> int:
+        '''Purge expired pending uploads for a project (best effort).'''
+        async with AsyncSessionLocal() as db:
+            await db.execute(
+                text("SELECT set_config('baseline.project_id', :pid, true)"),
+                {'pid': project_id},
+            )
+            svc = ArtifactService(db, self._store)
+            purged = await svc.cleanup_expired_uploads(project_id)
+            await db.commit()
+            return purged
+
     async def run_once(self, project_id: str) -> str | None:
         async with AsyncSessionLocal() as db:
             await db.execute(
@@ -213,6 +225,7 @@ class ReplayWorker:
                 if self._stop.is_set():
                     break
                 try:
+                    await self.sweep_expired_uploads(project_id)
                     outcome = await self.run_once(project_id)
                     if outcome is None:
                         await asyncio.sleep(self.poll_interval)

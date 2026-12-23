@@ -29,6 +29,17 @@
     "created_at": {
       "type": "string",
       "format": "date-time"
+    },
+    "family_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "parent_case_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
     }
   },
   "required": [

@@ -59,6 +59,6 @@ def test_rls_policies_declared_for_idempotency_tables():
     assert 'FORCE ROW LEVEL SECURITY' in sql
 
 
-def test_migration_files_are_baseline_then_roles():
+def test_migration_files_are_ordered():
     names = [path.name for path in MIGRATIONS]
-    assert names == ['001_baseline.sql', '002_roles.sql']
+    assert names == ['001_baseline.sql', '002_roles.sql', '003_case_versioning.sql']

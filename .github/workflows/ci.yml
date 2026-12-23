@@ -48,6 +48,10 @@ jobs:
       run: |
         python scripts/verify_manifest.py
 
+    - name: Check Contract Drift
+      run: |
+        python scripts/check_contract_drift.py
+
     - name: Lint with flake8
       run: |
         flake8 src tests --max-line-length=120
@@ -64,6 +68,37 @@ jobs:
         else
           echo "Gate correctly failed closed"
         fi
+
+  backup-restore:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: afr_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d afr_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Verify Backup and Restore
+      env:
+        AFR_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/afr_test
+        AFR_RESTORE_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/afr_restore
+      run: |
+        docker run --rm --network host \
+          -v "$PWD:/workspace:ro" -w /workspace \
+          -e AFR_TEST_DATABASE_URL -e AFR_RESTORE_DATABASE_URL \
+          postgres:16 bash scripts/backup_restore_check.sh
 
   web:
     runs-on: ubuntu-latest

@@ -19,6 +19,8 @@ declare global {
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '/api/v1'
 
+export const IDEMPOTENCY_HEADER = 'Idempotency-Key'
+
 let bearerToken = ''
 
 /** Set the in-memory bearer token used for subsequent requests. */
@@ -71,7 +73,7 @@ async function request(path: string, options: RequestOptions = {}): Promise<Resp
     finalHeaders.set('X-Project-ID', projectId)
   }
   if (idempotencyKey) {
-    finalHeaders.set('Idempotency-Key', idempotencyKey)
+    finalHeaders.set(IDEMPOTENCY_HEADER, idempotencyKey)
   }
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -141,13 +143,17 @@ export async function getReplay(replayId: string, projectId: string): Promise<Re
   return (await res.json()) as ReplayResult
 }
 
-export async function createCase(projectId: string, body: CaseCreate): Promise<Case> {
+export async function createCase(
+  projectId: string,
+  body: CaseCreate,
+  idempotencyKey?: string,
+): Promise<Case> {
   const res = await request(
     `/projects/${encodeURIComponent(projectId)}/afr/cases`,
     {
       method: 'POST',
       json: body,
-      idempotencyKey: newIdempotencyKey(),
+      idempotencyKey: idempotencyKey ?? newIdempotencyKey(),
       projectId,
     },
   )

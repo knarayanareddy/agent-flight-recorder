@@ -15,11 +15,12 @@ from pathlib import Path
 from typing import Protocol
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
-from src.models.foundation import Artifact, Upload
+from src.models.foundation import Artifact, AuditEvent, Idempotency, Upload
+from src.services.idempotency import idempotency_expired
 
 MAX_BYTES = 100 * 1024 * 1024
 UPLOAD_TTL_SECONDS = 15 * 60
@@ -77,11 +78,14 @@ class ArtifactService:
             'actor_id': str(aid), 'filename': filename, 'media_type': media_type,
             'byte_size': byte_size, 'sha256': sha256, 'classification': classification,
         })
-        from src.models.foundation import Idempotency
         existing = await self.db.scalar(select(Idempotency).where(
             Idempotency.project_id == pid, Idempotency.actor_id == aid,
             Idempotency.route == 'foundation_create_upload', Idempotency.key == key,
         ))
+        if existing is not None and idempotency_expired(existing.expires_at):
+            await self.db.delete(existing)
+            await self.db.flush()
+            existing = None
         if existing is not None:
             if existing.request_sha256 != request_sha:
                 raise HTTPException(
@@ -89,6 +93,17 @@ class ArtifactService:
                     detail={'code': 'conflict', 'message': 'idempotency key reused with a different upload request'},
                 )
             return existing.response_body
+
+        cutoff = datetime.now(timezone.utc) - timedelta(days=1)
+        used_bytes = await self.db.scalar(select(func.coalesce(func.sum(Artifact.byte_size), 0)).where(
+            Artifact.project_id == pid, Artifact.state != 'deleted',
+            Artifact.created_at >= cutoff,
+        ))
+        if int(used_bytes or 0) + int(byte_size) > settings.PROJECT_DAILY_ARTIFACT_BYTES_QUOTA:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={'code': 'quota', 'message': 'project daily artifact byte quota exceeded'},
+            )
 
         upload_id = uuid.uuid4()
         artifact_id = uuid.uuid4()
@@ -209,10 +224,8 @@ class ArtifactService:
             'created_at': artifact.created_at.isoformat(),
         }
 
-    async def get_artifact(self, artifact_id: str) -> dict:
-        artifact = await self.db.scalar(select(Artifact).where(Artifact.id == uuid.UUID(artifact_id)))
-        if artifact is None or artifact.state == 'deleted':
-            raise HTTPException(status_code=404, detail={'code': 'not_found', 'message': 'artifact not found'})
+    @staticmethod
+    def _artifact_dict(artifact: Artifact) -> dict:
         return {
             'id': str(artifact.id), 'project_id': str(artifact.project_id),
             'sha256': artifact.sha256, 'byte_size': artifact.byte_size,
@@ -220,6 +233,88 @@ class ArtifactService:
             'classification': artifact.classification,
             'created_at': artifact.created_at.isoformat(),
         }
+
+    async def get_artifact(self, artifact_id: str) -> dict:
+        artifact = await self.db.scalar(select(Artifact).where(Artifact.id == uuid.UUID(artifact_id)))
+        if artifact is None or artifact.state == 'deleted':
+            raise HTTPException(status_code=404, detail={'code': 'not_found', 'message': 'artifact not found'})
+        return self._artifact_dict(artifact)
+
+    async def delete_artifact(
+        self, project_id: str, actor_id: str, idempotency_key: str, artifact_id: str,
+    ) -> dict:
+        '''Mark an artifact deleted, purge stored bytes and append an audit record.'''
+        pid = uuid.UUID(project_id)
+        aid = uuid.UUID(actor_id)
+        key = uuid.UUID(idempotency_key)
+        art_id = uuid.UUID(artifact_id)
+        route = 'foundation_delete_artifact'
+        request_sha = sha256_hex({
+            'route': route, 'project_id': project_id,
+            'actor_id': str(aid), 'artifact_id': artifact_id,
+        })
+        existing = await self.db.scalar(select(Idempotency).where(
+            Idempotency.project_id == pid, Idempotency.actor_id == aid,
+            Idempotency.route == route, Idempotency.key == key,
+        ))
+        if existing is not None and idempotency_expired(existing.expires_at):
+            await self.db.delete(existing)
+            await self.db.flush()
+            existing = None
+        if existing is not None:
+            if existing.request_sha256 != request_sha:
+                raise HTTPException(status_code=409, detail={'code': 'conflict'})
+            return existing.response_body
+        artifact = await self.db.scalar(select(Artifact).where(
+            Artifact.id == art_id, Artifact.project_id == pid,
+        ))
+        if artifact is None or artifact.state == 'deleted':
+            raise HTTPException(status_code=404, detail={'code': 'not_found', 'message': 'artifact not found'})
+        try:
+            await self.store.delete_bytes(art_id)
+        except OSError:
+            pass
+        artifact.state = 'deleted'
+        result = self._artifact_dict(artifact)
+        self.db.add(AuditEvent(
+            project_id=pid, actor_id=aid, action='artifact.delete',
+            target_id=art_id, decision='allowed', policy_version='baseline/1',
+            request_id=uuid.uuid4(),
+        ))
+        self.db.add(Idempotency(
+            project_id=pid, actor_id=aid, route=route, key=key,
+            request_sha256=request_sha, response_status=200,
+            response_body=result,
+            expires_at=datetime.now(timezone.utc) + timedelta(seconds=UPLOAD_TTL_SECONDS),
+        ))
+        await self.db.commit()
+        return result
+
+    async def cleanup_expired_uploads(self, project_id: str | None = None) -> int:
+        '''Mark expired pending uploads deleted and purge their stored bytes.'''
+        now = datetime.now(timezone.utc)
+        query = select(Upload).where(
+            Upload.finalized_at.is_(None), Upload.expires_at <= now,
+        )
+        if project_id is not None:
+            query = query.where(Upload.project_id == uuid.UUID(str(project_id)))
+        uploads = list((await self.db.scalars(query)).all())
+        purged = 0
+        for upload in uploads:
+            artifact = await self.db.scalar(select(Artifact).where(
+                Artifact.id == upload.artifact_id,
+            ))
+            if artifact is not None and artifact.state == 'pending':
+                try:
+                    await self.store.delete_bytes(artifact.id)
+                except OSError:
+                    pass
+                artifact.state = 'deleted'
+                purged += 1
+            upload.finalized_at = now
+        if uploads:
+            await self.db.commit()
+        return purged
 
     async def get_artifact_bytes(self, artifact_id: str) -> bytes:
         artifact = await self.db.scalar(select(Artifact).where(Artifact.id == uuid.UUID(artifact_id)))
