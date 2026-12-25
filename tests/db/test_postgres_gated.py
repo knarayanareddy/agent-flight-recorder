@@ -129,6 +129,7 @@ async def test_migrations_apply_on_real_postgres(db):
     await _apply(db, '001_baseline.sql')
     await _apply(db, '002_roles.sql')
     await _apply(db, '003_case_versioning.sql')
+    await _apply(db, '004_events_keyset_index.sql')
     tables = await db.fetch("""
         SELECT table_schema, table_name FROM information_schema.tables
         WHERE table_schema IN ('core','afr') ORDER BY 1, 2
@@ -140,6 +141,18 @@ async def test_migrations_apply_on_real_postgres(db):
         'afr.events', 'afr.cases', 'afr.replays',
     ]:
         assert expected in names, f'missing {expected}'
+    index_cols = await db.fetch("""
+        SELECT a.attname FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+        WHERE n.nspname = 'afr' AND c.relname = 'events_run_keyset'
+        ORDER BY k.ord
+    """)
+    assert [r['attname'] for r in index_cols] == [
+        'project_id', 'run_id', 'received_at', 'producer_id', 'producer_seq', 'id',
+    ]
 
 
 @pytest.mark.asyncio
@@ -147,6 +160,7 @@ async def test_cross_project_composite_fk_rejected(db):
     await _apply(db, '001_baseline.sql')
     await _apply(db, '002_roles.sql')
     await _apply(db, '003_case_versioning.sql')
+    await _apply(db, '004_events_keyset_index.sql')
     await _set_session_context(
         db, organization_id='00000000-0000-4000-8000-000000000001',
     )
@@ -235,6 +249,7 @@ async def test_rls_project_scope_filters_rows(db):
     await _apply(db, '001_baseline.sql')
     await _apply(db, '002_roles.sql')
     await _apply(db, '003_case_versioning.sql')
+    await _apply(db, '004_events_keyset_index.sql')
     org_id = '00000000-0000-4000-8000-000000000001'
     project_a = '00000000-0000-4000-8000-000000000100'
     project_b = '00000000-0000-4000-8000-000000000200'

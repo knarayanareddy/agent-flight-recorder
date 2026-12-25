@@ -126,6 +126,7 @@ async def pg(tmp_path):
         await conn.execute('DROP SCHEMA IF EXISTS core, afr, skb, evf CASCADE')
         for name in (
             '001_baseline.sql', '002_roles.sql', '003_case_versioning.sql',
+            '004_events_keyset_index.sql',
         ):
             await _apply(conn, name)
         await conn.execute("SELECT set_config('baseline.organization_id', $1, false)", str(ORG_ID))
