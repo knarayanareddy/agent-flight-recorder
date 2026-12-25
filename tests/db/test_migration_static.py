@@ -61,4 +61,17 @@ def test_rls_policies_declared_for_idempotency_tables():
 
 def test_migration_files_are_ordered():
     names = [path.name for path in MIGRATIONS]
-    assert names == ['001_baseline.sql', '002_roles.sql', '003_case_versioning.sql']
+    assert names == [
+        '001_baseline.sql', '002_roles.sql', '003_case_versioning.sql',
+        '004_events_keyset_index.sql',
+    ]
+
+
+def test_events_keyset_index_matches_list_order():
+    sql = MIGRATIONS[-1].read_text()
+    assert re.search(
+        r'CREATE INDEX (?:IF NOT EXISTS )?events_run_keyset\s+ON afr\.events\('
+        r'project_id\s*,\s*run_id\s*,\s*received_at\s*,\s*producer_id\s*,\s*'
+        r'producer_seq\s*,\s*id\)',
+        sql,
+    )

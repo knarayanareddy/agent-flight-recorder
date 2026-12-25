@@ -257,6 +257,7 @@ async def test_worker_claims_queued_job_and_leases(pg, session):
     await _apply(pg, '001_baseline.sql')
     await _apply(pg, '002_roles.sql')
     await _apply(pg, '003_case_versioning.sql')
+    await _apply(pg, '004_events_keyset_index.sql')
     project_id = await _setup_project(pg)
     _run_id, _case_id, replay_id, job_id = await _insert_queued_replay_stack(
         pg, project_id, uuid.uuid4()
@@ -294,6 +295,7 @@ async def test_worker_fenced_completion_rejects_stale_fence(pg, session):
     await _apply(pg, '001_baseline.sql')
     await _apply(pg, '002_roles.sql')
     await _apply(pg, '003_case_versioning.sql')
+    await _apply(pg, '004_events_keyset_index.sql')
     project_id = await _setup_project(pg)
     artifact_id = uuid.uuid4()
     await _insert_artifact(
@@ -356,6 +358,7 @@ async def test_worker_cancelled_job_stays_terminal(pg, session):
     await _apply(pg, '001_baseline.sql')
     await _apply(pg, '002_roles.sql')
     await _apply(pg, '003_case_versioning.sql')
+    await _apply(pg, '004_events_keyset_index.sql')
     project_id = await _setup_project(pg)
     _run_id, _case_id, replay_id, job_id = await _insert_queued_replay_stack(
         pg, project_id, uuid.uuid4()
@@ -397,6 +400,7 @@ async def test_worker_end_to_end_replay_with_artifact(pg, session):
     await _apply(pg, '001_baseline.sql')
     await _apply(pg, '002_roles.sql')
     await _apply(pg, '003_case_versioning.sql')
+    await _apply(pg, '004_events_keyset_index.sql')
     project_id = await _setup_project(pg)
     artifact_id = uuid.uuid4()
 
